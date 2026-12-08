@@ -7,7 +7,7 @@
 //!
 //! Coin = VARINT(height * 2 + coinbase) | VARINT(compressed amount) | compressed script
 
-use crate::classify::{classify_script, ScriptType};
+use crate::classify::{classify_script, hash_target, prefix, ScriptType, Space, Target};
 use crate::encoding::*;
 use anyhow::{bail, Context, Result};
 use std::io::Read;
@@ -31,6 +31,8 @@ pub struct Coin {
     pub coinbase: bool,
     pub amount: u64,
     pub script_type: ScriptType,
+    /// Set for hashed outputs (P2PKH, P2WPKH, P2SH, P2WSH).
+    pub target: Option<Target>,
 }
 
 pub struct SnapshotReader<R: Read> {
@@ -118,34 +120,47 @@ impl<R: Read> SnapshotReader<R> {
     fn read_coin(&mut self) -> Result<Coin> {
         let code = read_varint(&mut self.r)?;
         let amount = decompress_amount(read_varint(&mut self.r)?);
-        let script_type = self.read_compressed_script()?;
+        let (script_type, target) = self.read_compressed_script()?;
         Ok(Coin {
             height: u32::try_from(code >> 1).context("height overflow")?,
             coinbase: code & 1 == 1,
             amount,
             script_type,
+            target,
         })
     }
 
     /// Classifies a script stored with Core's `ScriptCompression` without
     /// rebuilding the special forms.
-    fn read_compressed_script(&mut self) -> Result<ScriptType> {
+    fn read_compressed_script(&mut self) -> Result<(ScriptType, Option<Target>)> {
         let n = read_varint(&mut self.r)?;
         Ok(match n {
-            0 => self.skip::<20>(ScriptType::P2pkh)?,
-            1 => self.skip::<20>(ScriptType::P2sh)?,
-            2 | 3 => self.skip::<32>(ScriptType::P2pkCompressed)?,
-            4 | 5 => self.skip::<32>(ScriptType::P2pkUncompressed)?,
+            0 | 1 => {
+                let hash: [u8; 20] = read_array(&mut self.r)?;
+                let (t, space) = if n == 0 {
+                    (ScriptType::P2pkh, Space::KeyHash)
+                } else {
+                    (ScriptType::P2sh, Space::ScriptHash)
+                };
+                let target = Target {
+                    space,
+                    prefix: prefix(&hash),
+                };
+                (t, Some(target))
+            }
+            2 | 3 => (self.skip::<32>(ScriptType::P2pkCompressed)?, None),
+            4 | 5 => (self.skip::<32>(ScriptType::P2pkUncompressed)?, None),
             _ => {
                 let len = n - SPECIAL_SCRIPTS;
                 if len > MAX_SCRIPT_SIZE {
                     // Core stores oversized scripts as unspendable OP_RETURN.
                     std::io::copy(&mut (&mut self.r).take(len), &mut std::io::sink())?;
-                    return Ok(ScriptType::OpReturn);
+                    return Ok((ScriptType::OpReturn, None));
                 }
                 self.script_buf.resize(len as usize, 0);
                 self.r.read_exact(&mut self.script_buf)?;
-                classify_script(&self.script_buf)
+                let t = classify_script(&self.script_buf);
+                (t, hash_target(t, &self.script_buf))
             }
         })
     }
@@ -229,6 +244,13 @@ mod tests {
         );
         let c = r.next_coin().unwrap().unwrap();
         assert_eq!((c.amount, c.script_type), (546, ScriptType::P2pkh));
+        assert_eq!(
+            c.target,
+            Some(Target {
+                space: Space::KeyHash,
+                prefix: u64::from_le_bytes([0xab; 8])
+            })
+        );
         assert!(r.next_coin().unwrap().is_none());
     }
 

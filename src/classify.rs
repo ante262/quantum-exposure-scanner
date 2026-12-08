@@ -22,6 +22,8 @@ pub enum ScriptType {
 pub enum Exposure {
     /// The public key is in the output script itself.
     Exposed,
+    /// Hashed output whose key or script was already revealed on chain.
+    ExposedByReuse,
     /// Only a hash is visible; exposed only if the same script was spent before.
     HashedNeedsHistory,
     /// No signature key involved (unspendable or anyone-can-spend).
@@ -63,11 +65,50 @@ impl Exposure {
     pub fn label(self) -> &'static str {
         match self {
             Self::Exposed => "Exposed public key",
+            Self::ExposedByReuse => "Exposed by reuse",
             Self::HashedNeedsHistory => "Hashed (safe unless reused)",
             Self::NoKey => "No key",
             Self::Unknown => "Unknown",
         }
     }
+}
+
+/// Hash spaces of hashed outputs. P2PKH and P2WPKH commit to the same
+/// HASH160(pubkey), so they share one space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
+pub enum Space {
+    KeyHash = 0,
+    ScriptHash = 1,
+    WitnessScriptHash = 2,
+}
+
+pub const SPACES: [Space; 3] = [Space::KeyHash, Space::ScriptHash, Space::WitnessScriptHash];
+
+/// A hashed output, identified by the first 8 bytes of its hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    pub space: Space,
+    pub prefix: u64,
+}
+
+pub fn prefix(hash: &[u8]) -> u64 {
+    u64::from_le_bytes(hash[..8].try_into().expect("hash shorter than 8 bytes"))
+}
+
+/// The hash a P2PKH/P2WPKH/P2SH/P2WSH script commits to.
+pub fn hash_target(t: ScriptType, s: &[u8]) -> Option<Target> {
+    let (space, hash) = match t {
+        ScriptType::P2pkh => (Space::KeyHash, &s[3..23]),
+        ScriptType::P2wpkh => (Space::KeyHash, &s[2..22]),
+        ScriptType::P2sh => (Space::ScriptHash, &s[2..22]),
+        ScriptType::P2wsh => (Space::WitnessScriptHash, &s[2..34]),
+        _ => return None,
+    };
+    Some(Target {
+        space,
+        prefix: prefix(hash),
+    })
 }
 
 const OP_0: u8 = 0x00;

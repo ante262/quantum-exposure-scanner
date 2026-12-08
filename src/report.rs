@@ -27,6 +27,8 @@ pub struct Report {
     pub by_exposure: BTreeMap<Exposure, Bucket>,
     /// Exposed sats by 50k-block era of the output's creation height.
     pub exposed_by_era: BTreeMap<u32, Bucket>,
+    /// True when address reuse was detected from the full chain history.
+    pub history_scanned: bool,
 }
 
 impl Report {
@@ -38,12 +40,16 @@ impl Report {
         }
     }
 
-    pub fn add(&mut self, c: &Coin) {
-        let exposure = c.script_type.exposure();
+    pub fn add(&mut self, c: &Coin, reused: bool) {
+        let exposure = if reused {
+            Exposure::ExposedByReuse
+        } else {
+            c.script_type.exposure()
+        };
         self.total.add(c.amount);
         self.by_type.entry(c.script_type).or_default().add(c.amount);
         self.by_exposure.entry(exposure).or_default().add(c.amount);
-        if exposure == Exposure::Exposed {
+        if matches!(exposure, Exposure::Exposed | Exposure::ExposedByReuse) {
             self.exposed_by_era
                 .entry(c.height / 50_000 * 50_000)
                 .or_default()
@@ -85,6 +91,9 @@ impl Report {
         for (era, b) in &self.exposed_by_era {
             let label = format!("{}–{}", era, era + 49_999);
             self.row(&label, b);
+        }
+        if self.history_scanned {
+            return;
         }
         println!(
             "\nNote: P2PKH/P2WPKH/P2SH/P2WSH are counted as hashed. Some of them are \

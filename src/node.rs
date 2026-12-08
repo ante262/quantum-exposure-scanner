@@ -1,0 +1,171 @@
+//! Tiny HTTP client for a local Bitcoin Core node: REST (`rest=1`) for blocks,
+//! JSON-RPC with cookie auth for pausing the network.
+
+use anyhow::{bail, Context, Result};
+use serde::Deserialize;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub struct Node {
+    addr: String,
+    cookie: PathBuf,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChainInfo {
+    pub blocks: u32,
+    pub pruneheight: Option<u32>,
+}
+
+pub enum Fetch<T> {
+    Ok(T),
+    NotFound,
+}
+
+impl Node {
+    pub fn new(addr: String, datadir: PathBuf) -> Self {
+        Self {
+            addr,
+            cookie: datadir.join(".cookie"),
+        }
+    }
+
+    fn request(&self, method: &str, path: &str, body: &[u8], auth: bool) -> Result<(u16, Vec<u8>)> {
+        let mut s = TcpStream::connect(&self.addr)
+            .with_context(|| format!("connecting to bitcoind at {}", self.addr))?;
+        s.set_read_timeout(Some(Duration::from_secs(120)))?;
+        let mut req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {}\r\n",
+            self.addr,
+            body.len()
+        );
+        if auth {
+            let cookie = std::fs::read_to_string(&self.cookie)
+                .with_context(|| format!("reading {}", self.cookie.display()))?;
+            req += &format!(
+                "Authorization: Basic {}\r\n",
+                base64(cookie.trim().as_bytes())
+            );
+            req += "Content-Type: application/json\r\n";
+        }
+        req += "\r\n";
+        s.write_all(req.as_bytes())?;
+        s.write_all(body)?;
+
+        let mut resp = Vec::new();
+        s.read_to_end(&mut resp)?;
+        let split = resp
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .context("malformed HTTP response")?;
+        let head = std::str::from_utf8(&resp[..split])?;
+        let status: u16 = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .context("missing HTTP status")?;
+        if head
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+        {
+            bail!("chunked responses are not supported");
+        }
+        Ok((status, resp[split + 4..].to_vec()))
+    }
+
+    fn rest(&self, path: &str) -> Result<Fetch<Vec<u8>>> {
+        let (status, body) = self.request("GET", path, &[], false)?;
+        match status {
+            200 => Ok(Fetch::Ok(body)),
+            404 => Ok(Fetch::NotFound),
+            // Node still starting up: treat like "not reachable yet".
+            503 => Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                format!("{path}: node is warming up"),
+            )
+            .into()),
+            _ => bail!(
+                "{path}: HTTP {status}: {}",
+                String::from_utf8_lossy(&body).trim()
+            ),
+        }
+    }
+
+    pub fn chain_info(&self) -> Result<ChainInfo> {
+        match self.rest("/rest/chaininfo.json")? {
+            Fetch::Ok(b) => Ok(serde_json::from_slice(&b)?),
+            Fetch::NotFound => {
+                bail!("REST is disabled: add `rest=1` to bitcoin.conf and restart bitcoind")
+            }
+        }
+    }
+
+    /// Block hash at `height` on the active chain, internal byte order.
+    pub fn block_hash(&self, height: u32) -> Result<Fetch<[u8; 32]>> {
+        Ok(
+            match self.rest(&format!("/rest/blockhashbyheight/{height}.bin"))? {
+                Fetch::Ok(b) => {
+                    Fetch::Ok(b.as_slice().try_into().context("bad block hash length")?)
+                }
+                Fetch::NotFound => Fetch::NotFound,
+            },
+        )
+    }
+
+    /// Raw block; `NotFound` if it was pruned.
+    pub fn block(&self, display_hash: &str) -> Result<Fetch<Vec<u8>>> {
+        self.rest(&format!("/rest/block/{display_hash}.bin"))
+    }
+
+    pub fn set_network_active(&self, active: bool) -> Result<()> {
+        let body = format!(
+            r#"{{"jsonrpc":"1.0","id":"qscan","method":"setnetworkactive","params":[{active}]}}"#
+        );
+        let (status, resp) = self.request("POST", "/", body.as_bytes(), true)?;
+        if status != 200 {
+            bail!(
+                "setnetworkactive: HTTP {status}: {}",
+                String::from_utf8_lossy(&resp)
+            );
+        }
+        Ok(())
+    }
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::base64;
+
+    #[test]
+    fn base64_rfc4648() {
+        for (i, o) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(i.as_bytes()), o);
+        }
+    }
+}
