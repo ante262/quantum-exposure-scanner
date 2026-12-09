@@ -54,25 +54,49 @@ impl Node {
         s.write_all(req.as_bytes())?;
         s.write_all(body)?;
 
-        let mut resp = Vec::new();
-        s.read_to_end(&mut resp)?;
-        let split = resp
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .context("malformed HTTP response")?;
-        let head = std::str::from_utf8(&resp[..split])?;
+        // Read the headers, then exactly Content-Length bytes: bitcoind may
+        // keep the connection open after answering.
+        let mut resp = Vec::with_capacity(1 << 16);
+        let mut buf = vec![0u8; 1 << 16];
+        let split = loop {
+            if let Some(p) = resp.windows(4).position(|w| w == b"\r\n\r\n") {
+                break p;
+            }
+            let n = s.read(&mut buf)?;
+            if n == 0 {
+                bail!("connection closed before HTTP headers ended");
+            }
+            resp.extend_from_slice(&buf[..n]);
+        };
+        let head = std::str::from_utf8(&resp[..split])?.to_ascii_lowercase();
         let status: u16 = head
             .split_whitespace()
             .nth(1)
             .and_then(|c| c.parse().ok())
             .context("missing HTTP status")?;
-        if head
-            .to_ascii_lowercase()
-            .contains("transfer-encoding: chunked")
-        {
+        if head.contains("transfer-encoding: chunked") {
             bail!("chunked responses are not supported");
         }
-        Ok((status, resp[split + 4..].to_vec()))
+        let mut body = resp.split_off(split + 4);
+        match head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .map(|v| v.trim().parse::<usize>())
+        {
+            Some(len) => {
+                let len = len.context("bad Content-Length")?;
+                if body.len() < len {
+                    let have = body.len();
+                    body.resize(len, 0);
+                    s.read_exact(&mut body[have..])?;
+                }
+                body.truncate(len);
+            }
+            None => {
+                s.read_to_end(&mut body)?;
+            }
+        }
+        Ok((status, body))
     }
 
     fn rest(&self, path: &str) -> Result<Fetch<Vec<u8>>> {
@@ -117,6 +141,11 @@ impl Node {
     /// Raw block; `NotFound` if it was pruned.
     pub fn block(&self, display_hash: &str) -> Result<Fetch<Vec<u8>>> {
         self.rest(&format!("/rest/block/{display_hash}.bin"))
+    }
+
+    /// Outputs spent by the block's transactions (`rest=1`, Bitcoin Core 30+).
+    pub fn spent_txouts(&self, display_hash: &str) -> Result<Fetch<Vec<u8>>> {
+        self.rest(&format!("/rest/spenttxouts/{display_hash}.bin"))
     }
 
     pub fn set_network_active(&self, active: bool) -> Result<()> {

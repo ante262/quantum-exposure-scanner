@@ -1,17 +1,23 @@
 //! Phase 2: walks every block up to the snapshot height while the node
-//! syncs and marks hashed UTXOs whose public key or script was revealed.
+//! syncs. Marks hashed UTXOs whose key or script was revealed, and keeps the
+//! month-by-month exposure accounting in `History`.
 
-use crate::block::{scan_block, Visitor};
-use crate::classify::{classify_script, prefix, ScriptType, Space};
-use crate::hash::{hash160, sha256, to_display_hex};
+use crate::block::{
+    block_time, parse_spent_txouts, scan_block, BlockInfo, SpentTxOuts, TxIn, TxOut, Visitor,
+};
+use crate::classify::{classify_script, hash_target, prefix, Exposure, Space, Target, SPACES};
+use crate::hash::{hash160, to_display_hex};
+use crate::history::{History, Month};
 use crate::node::{Fetch, Node};
 use crate::report::Report;
 use crate::script::{is_pubkey, pushes};
 use crate::snapshot::{Header, SnapshotReader};
 use crate::targets::Targets;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
+use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -21,50 +27,176 @@ use std::time::{Duration, Instant};
 /// being pruned, and resume once we are this close to the node's tip.
 const PAUSE_MARGIN: u32 = 2_000;
 const RESUME_GAP: u32 = 100;
-const SAVE_EVERY: Duration = Duration::from_secs(60);
+/// The state holds gigabytes, so it is not saved too often.
+const SAVE_EVERY: Duration = Duration::from_secs(20 * 60);
+const STATE_MAGIC: &[u8; 8] = b"qscanst2";
+const SATS_PER_BTC: f64 = 100_000_000.0;
 
-pub struct Reveal<'a>(pub &'a mut Targets);
+pub struct Scanner {
+    pub targets: Targets,
+    pub history: History,
+    pub inputs: u64,
+    pub outputs: u64,
+}
 
-impl Reveal<'_> {
-    fn key(&mut self, pubkey: &[u8]) {
-        self.0.reveal(Space::KeyHash, prefix(&hash160(pubkey)));
+impl Scanner {
+    pub fn new(targets: Targets, bloom_mb: usize) -> Self {
+        // Most hashed scripts in the snapshot were never spent from; size
+        // the hidden-balance table for them plus some headroom.
+        let expected =
+            (SPACES.iter().map(|&s| targets.len(s)).sum::<usize>() as f64 * 1.1) as usize;
+        Self {
+            history: History::new(bloom_mb, expected),
+            targets,
+            inputs: 0,
+            outputs: 0,
+        }
     }
 
-    fn keys_in(&mut self, script: &[u8]) {
-        for p in pushes(script).filter(|p| is_pubkey(p)) {
-            self.key(p);
+    /// Applies one block, given its raw bytes and its `spenttxouts` data.
+    pub fn apply_block(&mut self, raw: &[u8], spent_raw: &[u8]) -> Result<BlockInfo> {
+        let spent = parse_spent_txouts(spent_raw).context("parsing spent outputs")?;
+        self.history.begin_block(block_time(raw)?);
+        let mut a = Analyzer {
+            scanner: self,
+            spent: &spent,
+            reveals: Vec::new(),
+            txs: 0,
+        };
+        let info = scan_block(raw, &mut a)?;
+        ensure!(
+            a.txs == spent.len(),
+            "spent outputs cover {} transactions, block has {}",
+            spent.len(),
+            a.txs
+        );
+        Ok(info)
+    }
+
+    fn save(&self, path: &Path, base: &str, next_height: u32) -> Result<()> {
+        let tmp = path.with_extension("tmp");
+        {
+            let mut w = BufWriter::with_capacity(1 << 22, File::create(&tmp)?);
+            w.write_all(STATE_MAGIC)?;
+            w.write_all(&(base.len() as u64).to_le_bytes())?;
+            w.write_all(base.as_bytes())?;
+            w.write_all(&next_height.to_le_bytes())?;
+            w.write_all(&self.inputs.to_le_bytes())?;
+            w.write_all(&self.outputs.to_le_bytes())?;
+            self.targets.write(&mut w)?;
+            self.history.write(&mut w)?;
+            w.into_inner()?.sync_all()?;
         }
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    /// Restores progress. Returns the next height to scan.
+    fn load(&mut self, path: &Path, base: &str) -> Result<u32> {
+        let mut r = BufReader::with_capacity(1 << 22, File::open(path)?);
+        let mut b8 = [0u8; 8];
+        r.read_exact(&mut b8)?;
+        ensure!(
+            &b8 == STATE_MAGIC,
+            "{} is not a state file of this qscan version; delete it to start over",
+            path.display()
+        );
+        r.read_exact(&mut b8)?;
+        let mut saved = vec![0u8; u64::from_le_bytes(b8) as usize];
+        r.read_exact(&mut saved)?;
+        ensure!(
+            saved == base.as_bytes(),
+            "{} belongs to a different snapshot; delete it to start over",
+            path.display()
+        );
+        let mut b4 = [0u8; 4];
+        r.read_exact(&mut b4)?;
+        r.read_exact(&mut b8)?;
+        self.inputs = u64::from_le_bytes(b8);
+        r.read_exact(&mut b8)?;
+        self.outputs = u64::from_le_bytes(b8);
+        self.targets.read(&mut r)?;
+        self.history.read(&mut r)?;
+        ensure!(r.read(&mut [0u8; 1])? == 0, "trailing data in state file");
+        Ok(u32::from_le_bytes(b4))
     }
 }
 
-impl Visitor for Reveal<'_> {
-    fn input(&mut self, script_sig: &[u8], witness: &[&[u8]]) {
-        // Legacy spends push the pubkey (P2PKH) or the redeem script (P2SH)
-        // last. We do not know the spent output's type, so we record every
-        // interpretation; extra hashes cannot match unrelated targets.
-        self.keys_in(script_sig);
-        if let Some(last) = pushes(script_sig).last() {
-            self.0.reveal(Space::ScriptHash, prefix(&hash160(last)));
-            self.keys_in(last);
-        }
-        for item in witness.iter().filter(|w| is_pubkey(w)) {
-            self.key(item);
-        }
-        if let Some(last) = witness.last() {
-            self.0
-                .reveal(Space::WitnessScriptHash, prefix(&sha256(last)));
-            self.keys_in(last);
-        }
-    }
+struct Analyzer<'a, 's> {
+    scanner: &'a mut Scanner,
+    spent: &'a SpentTxOuts<'s>,
+    reveals: Vec<Target>,
+    txs: usize,
+}
 
-    fn output(&mut self, script: &[u8]) {
-        // P2PK and bare multisig outputs show keys that may also back a P2PKH/P2WPKH address.
-        if matches!(
-            classify_script(script),
-            ScriptType::P2pkCompressed | ScriptType::P2pkUncompressed | ScriptType::BareMultisig
-        ) {
-            self.keys_in(script);
+fn key_of(pubkey: &[u8]) -> Target {
+    Target {
+        space: Space::KeyHash,
+        prefix: prefix(&hash160(pubkey)),
+    }
+}
+
+fn push_keys(out: &mut Vec<Target>, script: &[u8]) {
+    out.extend(pushes(script).filter(|p| is_pubkey(p)).map(key_of));
+}
+
+impl Visitor for Analyzer<'_, '_> {
+    fn tx(&mut self, index: usize, inputs: &[TxIn], outputs: &[TxOut]) -> Result<()> {
+        let spent = self
+            .spent
+            .get(index)
+            .context("no spent outputs for this transaction")?;
+        ensure!(
+            spent.len() == inputs.len(),
+            "{} inputs but {} spent outputs",
+            inputs.len(),
+            spent.len()
+        );
+        self.txs = index + 1;
+        let sc = &mut *self.scanner;
+        sc.inputs += inputs.len() as u64;
+        sc.outputs += outputs.len() as u64;
+        self.reveals.clear();
+
+        // 1. Spends, judged by what was visible before this transaction.
+        for &(value, script) in spent {
+            let t = classify_script(script);
+            let target = hash_target(t, script);
+            sc.history.spend(value, t, target);
+            self.reveals.extend(target);
         }
+
+        // 2. What this transaction reveals: the spent scripts themselves
+        //    (above), plus every public key it shows. A key seen inside a
+        //    multisig or P2SH-wrapped spend also exposes any P2PKH/P2WPKH
+        //    address of the same key.
+        for i in inputs {
+            push_keys(&mut self.reveals, i.script_sig);
+            if let Some(redeem) = pushes(i.script_sig).last() {
+                push_keys(&mut self.reveals, redeem);
+            }
+            self.reveals
+                .extend(i.witness.iter().filter(|w| is_pubkey(w)).map(|w| key_of(w)));
+            if let Some(script) = i.witness.last() {
+                push_keys(&mut self.reveals, script);
+            }
+        }
+        for o in outputs {
+            if classify_script(o.script).exposure() == Exposure::Exposed {
+                push_keys(&mut self.reveals, o.script);
+            }
+        }
+        for &r in &self.reveals {
+            sc.targets.reveal(r.space, r.prefix);
+            sc.history.reveal(r);
+        }
+
+        // 3. New outputs.
+        for o in outputs {
+            let t = classify_script(o.script);
+            sc.history.create(o.value, t, hash_target(t, o.script));
+        }
+        Ok(())
     }
 }
 
@@ -137,16 +269,26 @@ impl Drop for NetGuard<'_> {
     }
 }
 
-/// Hash and raw bytes of the active-chain block at `height`, or `None` if
-/// the node does not have it (yet, or any more).
-fn fetch_block(node: &Node, height: u32) -> Result<Option<([u8; 32], Vec<u8>)>> {
+struct Fetched {
+    hash: [u8; 32],
+    block: Vec<u8>,
+    spent: Vec<u8>,
+}
+
+/// Block at `height` with its spent outputs, or `None` if the node does not
+/// have them (yet, or any more).
+fn fetch(node: &Node, height: u32) -> Result<Option<Fetched>> {
     let Fetch::Ok(hash) = node.block_hash(height)? else {
         return Ok(None);
     };
-    Ok(match node.block(&to_display_hex(&hash))? {
-        Fetch::Ok(raw) => Some((hash, raw)),
-        Fetch::NotFound => None,
-    })
+    let hex = to_display_hex(&hash);
+    let Fetch::Ok(block) = node.block(&hex)? else {
+        return Ok(None);
+    };
+    let Fetch::Ok(spent) = node.spent_txouts(&hex)? else {
+        return Ok(None);
+    };
+    Ok(Some(Fetched { hash, block, spent }))
 }
 
 fn is_connection_error(e: &anyhow::Error) -> bool {
@@ -154,27 +296,57 @@ fn is_connection_error(e: &anyhow::Error) -> bool {
         .any(|c| c.downcast_ref::<std::io::Error>().is_some())
 }
 
-pub fn run(snapshot: &Path, state: &Path, node: &Node, json: Option<&Path>) -> Result<()> {
+fn btc(sats: u64) -> f64 {
+    sats as f64 / SATS_PER_BTC
+}
+
+#[derive(Serialize)]
+struct Output<'a> {
+    snapshot: &'a Report,
+    months: BTreeMap<String, Month>,
+    check: Check,
+}
+
+#[derive(Serialize)]
+struct Check {
+    exposed_in_snapshot_sats: u64,
+    exposed_by_history_sats: u64,
+    anomalies: u64,
+    bloom_false_positive_rate: f64,
+}
+
+pub fn run(
+    snapshot: &Path,
+    state: &Path,
+    node: &Node,
+    bloom_mb: usize,
+    json: Option<&Path>,
+) -> Result<()> {
     let Loaded {
-        mut targets,
+        targets,
         header,
         tip_height,
     } = load_targets(snapshot)?;
     let base = header.base_block_hash.clone();
+    let mut sc = Scanner::new(targets, bloom_mb);
+    eprintln!(
+        "  memory: {:.1} GB targets, {:.1} GB Bloom filter, {:.1} GB hidden balances",
+        sc.targets.bytes() as f64 / 1e9,
+        sc.history.bloom().bytes() as f64 / 1e9,
+        sc.history.hidden_bytes() as f64 / 1e9
+    );
 
     let mut height = if state.exists() {
-        let h = targets.load_state(state, &base)?;
-        eprintln!(
-            "Resuming at block {h} ({} targets revealed so far)",
-            targets.hits
-        );
+        eprintln!("Loading saved progress from {} ...", state.display());
+        let h = sc.load(state, &base)?;
+        eprintln!("Resuming at block {h}");
         h
     } else {
         0
     };
 
-    if height <= tip_height {
-        scan(node, &mut targets, &mut height, tip_height, &base, state)?;
+    if height <= tip_height && !scan(node, &mut sc, &mut height, tip_height, &base, state)? {
+        return Ok(()); // stopped by the user; progress saved
     }
 
     // Second pass over the snapshot to total up amounts.
@@ -182,26 +354,105 @@ pub fn run(snapshot: &Path, state: &Path, node: &Node, json: Option<&Path>) -> R
     let mut report = Report::new(&r.header);
     report.history_scanned = true;
     while let Some(c) = r.next_coin()? {
-        let reused = c.target.is_some_and(|t| targets.is_revealed(t));
+        let reused = c.target.is_some_and(|t| sc.targets.is_revealed(t));
         report.add(&c, reused);
     }
     report.print();
+
+    let months = sc.history.months();
+    print_flows(&months);
+
+    let exposed: u64 = report
+        .by_exposure
+        .iter()
+        .filter(|(e, _)| matches!(e, Exposure::Exposed | Exposure::ExposedByReuse))
+        .map(|(_, b)| b.sats)
+        .sum();
+    let check = Check {
+        exposed_in_snapshot_sats: exposed,
+        exposed_by_history_sats: sc.history.stock(),
+        anomalies: sc.history.anomalies,
+        bloom_false_positive_rate: sc.history.bloom().false_positive_rate(),
+    };
+    println!("\nConsistency check");
+    println!(
+        "  exposed in snapshot:          {:>14.2} BTC",
+        btc(check.exposed_in_snapshot_sats)
+    );
+    println!(
+        "  exposed by history replay:    {:>14.2} BTC ({:+.3}%)",
+        btc(check.exposed_by_history_sats),
+        (check.exposed_by_history_sats as f64 / check.exposed_in_snapshot_sats.max(1) as f64 - 1.0)
+            * 100.0
+    );
+    println!("  accounting anomalies:         {:>14}", check.anomalies);
+    println!(
+        "  Bloom false positive rate:    {:>13.3}%",
+        check.bloom_false_positive_rate * 100.0
+    );
+
     if let Some(out) = json {
-        std::fs::write(out, serde_json::to_string_pretty(&report)?)
+        let o = Output {
+            snapshot: &report,
+            months,
+            check,
+        };
+        std::fs::write(out, serde_json::to_string_pretty(&o)?)
             .with_context(|| format!("writing {}", out.display()))?;
         eprintln!("\nJSON written to {}", out.display());
     }
     Ok(())
 }
 
+fn print_flows(months: &BTreeMap<String, Month>) {
+    let mut years: BTreeMap<&str, Month> = BTreeMap::new();
+    for (m, f) in months {
+        let y = years.entry(&m[..4]).or_default();
+        y.new_exposed_type += f.new_exposed_type;
+        y.new_reused += f.new_reused;
+        y.revealed_later += f.revealed_later;
+        y.spent_exposed_type += f.spent_exposed_type;
+        y.spent_reused += f.spent_reused;
+        y.stock_end = f.stock_end;
+    }
+    println!("\nExposure flows (BTC)");
+    let head = format!(
+        "{:<8} {:>12} {:>12} {:>12} {:>12} {:>12} {:>12}",
+        "Period", "New:type", "New:reused", "Revealed", "Spent", "Net", "Stock"
+    );
+    let row = |label: &str, f: &Month| {
+        let inflow = f.new_exposed_type + f.new_reused + f.revealed_later;
+        let outflow = f.spent_exposed_type + f.spent_reused;
+        println!(
+            "{:<8} {:>12.0} {:>12.0} {:>12.0} {:>12.0} {:>+12.0} {:>12.0}",
+            label,
+            btc(f.new_exposed_type),
+            btc(f.new_reused),
+            btc(f.revealed_later),
+            btc(outflow),
+            btc(inflow) - btc(outflow),
+            btc(f.stock_end)
+        );
+    };
+    println!("{head}");
+    for (y, f) in &years {
+        row(y, f);
+    }
+    println!("\nLast 12 months\n{head}");
+    for (m, f) in months.iter().rev().take(12).rev() {
+        row(m, f);
+    }
+}
+
+/// Returns false if stopped by the user before finishing.
 fn scan(
     node: &Node,
-    targets: &mut Targets,
+    sc: &mut Scanner,
     height: &mut u32,
     tip_height: u32,
     base: &str,
     state: &Path,
-) -> Result<()> {
+) -> Result<bool> {
     let mut net = NetGuard {
         node,
         paused: false,
@@ -219,14 +470,18 @@ fn scan(
         ctrlc::set_handler(move || stop.store(true, Ordering::Relaxed))?;
     }
     let mut waiting = false;
+    let save = |sc: &Scanner, h: u32| -> Result<()> {
+        eprintln!("  saving progress at block {h} ...");
+        sc.save(state, base, h)
+    };
 
     while *height <= tip_height {
         if stop.load(Ordering::Relaxed) {
-            targets.save_state(state, base, *height)?;
+            save(sc, *height)?;
             eprintln!(
                 "Stopped at block {height}; progress saved. Run the same command to continue."
             );
-            return Ok(());
+            return Ok(false);
         }
         let info = match node.chain_info() {
             Ok(i) => {
@@ -235,8 +490,9 @@ fn scan(
             }
             Err(e) if is_connection_error(&e) => {
                 if !waiting {
-                    targets.save_state(state, base, *height)?;
-                    eprintln!("  waiting for bitcoind ({e:#}); progress saved");
+                    eprintln!("  waiting for bitcoind ({e:#})");
+                    save(sc, *height)?;
+                    last_save = Instant::now();
                     waiting = true;
                 }
                 std::thread::sleep(Duration::from_secs(5));
@@ -246,7 +502,6 @@ fn scan(
         };
         if let Some(p) = info.pruneheight {
             if p > *height {
-                targets.save_state(state, base, *height)?;
                 bail!(
                     "block {height} was pruned before it could be read (node prune height {p}). \
                      Restart the sync with `bitcoind -reindex` and delete {}",
@@ -263,8 +518,8 @@ fn scan(
 
         // Process everything the node has validated so far.
         while *height <= info.blocks.min(tip_height) && !stop.load(Ordering::Relaxed) {
-            let (hash, raw) = match fetch_block(node, *height) {
-                Ok(Some(x)) => x,
+            let f = match fetch(node, *height) {
+                Ok(Some(f)) => f,
                 // Reorg or block pruned (caught by the check above): re-check chain info.
                 Ok(None) => {
                     std::thread::sleep(Duration::from_secs(1));
@@ -274,13 +529,14 @@ fn scan(
                 Err(e) if is_connection_error(&e) => break,
                 Err(e) => return Err(e),
             };
-            let hex = to_display_hex(&hash);
-            let got = scan_block(&raw, &mut Reveal(targets))
+            let hex = to_display_hex(&f.hash);
+            let got = sc
+                .apply_block(&f.block, &f.spent)
                 .with_context(|| format!("block {height} ({hex})"))?;
-            if got != hash {
+            if got.hash != f.hash {
                 bail!(
                     "block {height}: node returned block {} instead of {hex}",
-                    to_display_hex(&got)
+                    to_display_hex(&got.hash)
                 );
             }
             if *height == tip_height && hex != base {
@@ -289,33 +545,60 @@ fn scan(
             *height += 1;
 
             if last_save.elapsed() > SAVE_EVERY {
-                targets.save_state(state, base, *height)?;
+                save(sc, *height)?;
                 last_save = Instant::now();
             }
-            if last_log.elapsed() > Duration::from_secs(30) {
+            if last_log.elapsed() > Duration::from_secs(60) {
                 let rate = (*height - start_height) as f64 / start.elapsed().as_secs_f64();
                 eprintln!(
-                    "  block {}/{} ({:.1}%), node at {}, {:.0} blocks/s, {} revealed",
+                    "  block {}/{} ({:.1}%), node at {}, {:.0} blocks/s, exposed {:.0} BTC, \
+                     {} hidden scripts, Bloom fp {:.3}%",
                     height,
                     tip_height,
                     *height as f64 * 100.0 / tip_height.max(1) as f64,
                     info.blocks,
                     rate,
-                    targets.hits
+                    btc(sc.history.stock()),
+                    sc.history.hidden_scripts(),
+                    sc.history.bloom().false_positive_rate() * 100.0
                 );
                 last_log = Instant::now();
             }
-            // Re-check pruning margin regularly while catching up.
+            // Re-check the pruning margin regularly while catching up.
             if (*height - start_height).is_multiple_of(500) {
                 break;
             }
         }
     }
-    targets.save_state(state, base, *height)?;
-    eprintln!(
-        "History scan done: {} hashed targets revealed, {:.1?}",
-        targets.hits,
-        start.elapsed()
+    save(sc, *height)?;
+    eprintln!("History scan done in {:.1?}", start.elapsed());
+    Ok(true)
+}
+
+/// Parses `count` recent blocks from a running node and checks that blocks
+/// and spent outputs line up. History numbers are meaningless here because
+/// the scan does not start at genesis.
+pub fn probe(node: &Node, from: u32, count: u32) -> Result<()> {
+    let mut targets = Targets::default();
+    targets.finish();
+    let mut sc = Scanner::new(targets, 16);
+    let start = Instant::now();
+    let mut bytes = 0;
+    for h in from..from + count {
+        let f = fetch(node, h)?.with_context(|| format!("block {h} not available"))?;
+        bytes += f.block.len();
+        let info = sc
+            .apply_block(&f.block, &f.spent)
+            .with_context(|| format!("block {h}"))?;
+        ensure!(info.hash == f.hash, "block {h}: hash mismatch");
+    }
+    let secs = start.elapsed().as_secs_f64();
+    println!(
+        "{count} blocks OK ({:.1} MB): {} inputs matched to spent outputs, {} outputs, {:.1} ms/block",
+        bytes as f64 / 1e6,
+        sc.inputs,
+        sc.outputs,
+        secs * 1000.0 / count as f64
     );
     Ok(())
 }
@@ -324,8 +607,7 @@ fn scan(
 mod tests {
     use super::*;
     use crate::block::tests::GENESIS;
-    use crate::classify::Target;
-    use std::io::{Read, Write};
+    use crate::hash::sha256;
     use std::net::TcpListener;
 
     fn genesis_raw() -> Vec<u8> {
@@ -335,10 +617,109 @@ mod tests {
             .collect()
     }
 
+    /// spenttxouts for a block whose only transaction is the coinbase.
+    const COINBASE_ONLY: [u8; 2] = [0x01, 0x00];
+
     const GENESIS_H160: [u8; 20] = [
         0x62, 0xe9, 0x07, 0xb1, 0x5c, 0xbf, 0x27, 0xd5, 0x42, 0x53, 0x99, 0xeb, 0xf6, 0xf0, 0xfb,
         0x50, 0xeb, 0xb8, 0x8f, 0x18,
     ];
+
+    fn kh(h: &[u8]) -> Target {
+        Target {
+            space: Space::KeyHash,
+            prefix: prefix(h),
+        }
+    }
+
+    fn scanner_watching(ts: &[Target]) -> Scanner {
+        let mut targets = Targets::default();
+        for &t in ts {
+            targets.push(t);
+        }
+        targets.finish();
+        Scanner::new(targets, 1)
+    }
+
+    #[test]
+    fn genesis_reveals_satoshi_key_hash() {
+        let target = kh(&GENESIS_H160);
+        let mut sc = scanner_watching(&[target]);
+        let info = sc.apply_block(&genesis_raw(), &COINBASE_ONLY).unwrap();
+        assert_eq!(to_display_hex(&info.hash).len(), 64);
+        assert!(sc.targets.is_revealed(target));
+        assert_eq!(sc.history.stock(), 5_000_000_000); // the P2PK coinbase
+    }
+
+    #[test]
+    fn spent_outputs_must_line_up() {
+        let mut sc = scanner_watching(&[]);
+        assert!(sc.apply_block(&genesis_raw(), &[0x02, 0x00, 0x00]).is_err());
+        assert!(sc.apply_block(&genesis_raw(), &[0x01, 0x01]).is_err());
+    }
+
+    fn p2sh(redeem: &[u8]) -> Vec<u8> {
+        [&[0xa9, 0x14][..], &hash160(redeem), &[0x87]].concat()
+    }
+
+    fn p2wsh(script: &[u8]) -> Vec<u8> {
+        [&[0x00, 0x20][..], &sha256(script)].concat()
+    }
+
+    #[test]
+    fn spends_reveal_each_kind() {
+        let pk = [0x03u8; 33];
+        let redeem = [&[0x00, 0x14][..], &hash160(&pk)].concat(); // P2SH-P2WPKH
+        let multisig_key = [0x02u8; 33];
+        let wscript = [&[0x51, 33][..], &multisig_key, &[0x51, 0xae]].concat();
+        let sh = Target {
+            space: Space::ScriptHash,
+            prefix: prefix(&hash160(&redeem)),
+        };
+        let wsh = Target {
+            space: Space::WitnessScriptHash,
+            prefix: prefix(&sha256(&wscript)),
+        };
+        let watched = [kh(&hash160(&pk)), sh, wsh, kh(&hash160(&multisig_key))];
+        let mut sc = scanner_watching(&watched);
+        // Fund both scripts so the history knows them as hidden.
+        sc.history.begin_block(1_700_000_000);
+        let (sh_spk, wsh_spk) = (p2sh(&redeem), p2wsh(&wscript));
+        for (v, s) in [(10, &sh_spk), (20, &wsh_spk), (5, &sh_spk)] {
+            let t = classify_script(s);
+            sc.history.create(v, t, hash_target(t, s));
+        }
+
+        let sig = [&[redeem.len() as u8][..], &redeem].concat();
+        let sigdata = [0x30u8; 72];
+        let w1: [&[u8]; 2] = [&sigdata, &pk];
+        let w2: [&[u8]; 3] = [&[], &sigdata, &wscript];
+        let inputs = [
+            TxIn {
+                script_sig: &sig,
+                witness: &w1,
+            },
+            TxIn {
+                script_sig: &[],
+                witness: &w2,
+            },
+        ];
+        let spent = vec![vec![], vec![(10, &sh_spk[..]), (20, &wsh_spk[..])]];
+        let mut a = Analyzer {
+            scanner: &mut sc,
+            spent: &spent,
+            reveals: Vec::new(),
+            txs: 0,
+        };
+        a.tx(1, &inputs, &[]).unwrap();
+
+        for t in watched {
+            assert!(sc.targets.is_revealed(t), "{t:?}");
+        }
+        // The 5 left on the P2SH address became exposed.
+        assert_eq!(sc.history.stock(), 5);
+        assert_eq!(sc.history.anomalies, 0);
+    }
 
     /// Fake bitcoind REST server for a chain that consists of the genesis block.
     fn fake_node() -> String {
@@ -360,11 +741,13 @@ mod tests {
                     .nth(1)
                     .unwrap()
                     .to_string();
+                let hex = to_display_hex(&hash);
                 let (status, body): (&str, Vec<u8>) = match path.as_str() {
                     "/rest/chaininfo.json" => ("200 OK", br#"{"blocks":0}"#.to_vec()),
                     "/rest/blockhashbyheight/0.bin" => ("200 OK", hash.to_vec()),
-                    p if p == format!("/rest/block/{}.bin", to_display_hex(&hash)) => {
-                        ("200 OK", raw.clone())
+                    p if p == format!("/rest/block/{hex}.bin") => ("200 OK", raw.clone()),
+                    p if p == format!("/rest/spenttxouts/{hex}.bin") => {
+                        ("200 OK", COINBASE_ONLY.to_vec())
                     }
                     _ => ("404 Not Found", b"not found".to_vec()),
                 };
@@ -385,7 +768,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         // Snapshot at the genesis block with one coin paying to Satoshi's P2PKH.
-        let mut hash = crate::hash::sha256d(&genesis_raw()[..80]);
+        let hash = crate::hash::sha256d(&genesis_raw()[..80]);
         let mut f = b"utxo\xff".to_vec();
         f.extend(2u16.to_le_bytes());
         f.extend([0xf9, 0xbe, 0xb4, 0xd9]);
@@ -397,97 +780,32 @@ mod tests {
         f.extend(GENESIS_H160);
         let snapshot = dir.join("utxo.dat");
         std::fs::write(&snapshot, f).unwrap();
-        hash.reverse();
 
         let node = Node::new(fake_node(), dir.clone());
         let json = dir.join("report.json");
         let state = dir.join("state.bin");
-        run(&snapshot, &state, &node, Some(&json)).unwrap();
+        run(&snapshot, &state, &node, 1, Some(&json)).unwrap();
 
         let report: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&json).unwrap()).unwrap();
+        let snap = &report["snapshot"];
         assert_eq!(
-            report["by_exposure"]["ExposedByReuse"]["sats"],
+            snap["by_exposure"]["ExposedByReuse"]["sats"],
             5_000_000_000u64
         );
-        assert_eq!(report["history_scanned"], true);
+        assert_eq!(snap["history_scanned"], true);
+        assert_eq!(
+            report["months"]["2009-01"]["new_exposed_type"],
+            5_000_000_000u64
+        );
+        assert_eq!(report["check"]["anomalies"], 0);
         assert!(state.exists());
+
+        // Saved state loads back.
+        let base = open_snapshot(&snapshot).unwrap().header.base_block_hash;
+        let mut sc = scanner_watching(&[kh(&GENESIS_H160)]);
+        assert_eq!(sc.load(&state, &base).unwrap(), 1);
+        assert_eq!(sc.history.stock(), 5_000_000_000);
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn genesis_reveals_satoshi_key_hash() {
-        let raw: Vec<u8> = (0..GENESIS.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&GENESIS[i..i + 2], 16).unwrap())
-            .collect();
-        // P2PKH of the genesis pubkey (address 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa).
-        let h160 = [
-            0x62, 0xe9, 0x07, 0xb1, 0x5c, 0xbf, 0x27, 0xd5, 0x42, 0x53, 0x99, 0xeb, 0xf6, 0xf0,
-            0xfb, 0x50, 0xeb, 0xb8, 0x8f, 0x18,
-        ];
-        let target = Target {
-            space: Space::KeyHash,
-            prefix: prefix(&h160),
-        };
-        let mut ts = Targets::default();
-        ts.push(target);
-        ts.finish();
-        scan_block(&raw, &mut Reveal(&mut ts)).unwrap();
-        assert!(ts.is_revealed(target));
-    }
-
-    #[test]
-    fn spends_reveal_each_kind() {
-        let pk = [0x03u8; 33];
-        let redeem = [
-            0x00u8, 0x14, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
-        ];
-        let wscript = {
-            let mut s = vec![0x51, 33];
-            s.extend([0x02u8; 33]);
-            s.extend([0x51, 0xae]);
-            s
-        };
-        let targets = [
-            Target {
-                space: Space::KeyHash,
-                prefix: prefix(&hash160(&pk)),
-            },
-            Target {
-                space: Space::ScriptHash,
-                prefix: prefix(&hash160(&redeem)),
-            },
-            Target {
-                space: Space::WitnessScriptHash,
-                prefix: prefix(&sha256(&wscript)),
-            },
-            Target {
-                space: Space::KeyHash,
-                prefix: prefix(&hash160(&[0x02u8; 33])),
-            },
-        ];
-        let mut ts = Targets::default();
-        for t in targets {
-            ts.push(t);
-        }
-        ts.push(Target {
-            space: Space::KeyHash,
-            prefix: 12345,
-        });
-        ts.finish();
-
-        let mut v = Reveal(&mut ts);
-        // P2SH-P2WPKH: scriptSig pushes the redeem script, witness has the key.
-        let mut sig = vec![redeem.len() as u8];
-        sig.extend(redeem);
-        v.input(&sig, &[&[0x30; 72], &pk]);
-        // P2WSH multisig: last witness item is the script.
-        v.input(&[], &[&[], &[0x30; 72], &wscript]);
-
-        for t in targets {
-            assert!(ts.is_revealed(t), "{t:?}");
-        }
-        assert_eq!(ts.hits, 4);
     }
 }

@@ -5,10 +5,34 @@ use crate::hash::{sha256, sha256d};
 use anyhow::{bail, ensure, Context, Result};
 use sha2::{Digest, Sha256};
 
+pub struct TxIn<'a> {
+    pub script_sig: &'a [u8],
+    /// Empty for legacy inputs.
+    pub witness: &'a [&'a [u8]],
+}
+
+pub struct TxOut<'a> {
+    pub value: u64,
+    pub script: &'a [u8],
+}
+
+pub struct BlockInfo {
+    /// Internal byte order.
+    pub hash: [u8; 32],
+}
+
+/// Header timestamp (Unix seconds) of a raw block.
+pub fn block_time(raw: &[u8]) -> Result<u32> {
+    ensure!(raw.len() >= 80, "block shorter than its header");
+    Ok(u32::from_le_bytes(raw[68..72].try_into()?))
+}
+
+/// Per transaction, the (value, scriptPubKey) of each output it spends.
+pub type SpentTxOuts<'a> = Vec<Vec<(u64, &'a [u8])>>;
+
 pub trait Visitor {
-    /// A non-coinbase input. `witness` is empty for legacy inputs.
-    fn input(&mut self, script_sig: &[u8], witness: &[&[u8]]);
-    fn output(&mut self, script_pubkey: &[u8]);
+    /// Called once per transaction in block order. `inputs` is empty for the coinbase.
+    fn tx(&mut self, index: usize, inputs: &[TxIn], outputs: &[TxOut]) -> Result<()>;
 }
 
 struct Cursor<'a> {
@@ -51,18 +75,18 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// Parses `raw`, feeds every input and output to `v`, verifies the merkle
-/// root and returns the block hash (internal byte order).
-pub fn scan_block(raw: &[u8], v: &mut impl Visitor) -> Result<[u8; 32]> {
+/// Parses `raw`, feeds every transaction to `v` and verifies the merkle root.
+pub fn scan_block(raw: &[u8], v: &mut impl Visitor) -> Result<BlockInfo> {
     let mut c = Cursor { b: raw, pos: 0 };
     let header = c.take(80)?;
-    let block_hash = sha256d(header);
+    let hash = sha256d(header);
     let merkle_root: [u8; 32] = header[36..68].try_into()?;
 
     let tx_count = c.compact()?;
     ensure!(tx_count > 0, "block without transactions");
     let mut txids = Vec::with_capacity(tx_count);
     let mut script_sigs: Vec<&[u8]> = Vec::new();
+    let mut outputs: Vec<TxOut> = Vec::new();
     let mut witness_items: Vec<&[u8]> = Vec::new();
     let mut witness_ranges: Vec<(usize, usize)> = Vec::new();
 
@@ -76,16 +100,19 @@ pub fn scan_block(raw: &[u8], v: &mut impl Visitor) -> Result<[u8; 32]> {
 
         script_sigs.clear();
         let n_in = c.compact()?;
-        let coinbase = tx_index == 0;
         for _ in 0..n_in {
             c.take(36)?; // prevout
             script_sigs.push(c.var_bytes()?);
             c.take(4)?; // sequence
         }
+        outputs.clear();
         let n_out = c.compact()?;
         for _ in 0..n_out {
-            c.take(8)?; // value
-            v.output(c.var_bytes()?);
+            let value = u64::from_le_bytes(c.take(8)?.try_into()?);
+            outputs.push(TxOut {
+                value,
+                script: c.var_bytes()?,
+            });
         }
         let io_end = c.pos;
 
@@ -102,15 +129,23 @@ pub fn scan_block(raw: &[u8], v: &mut impl Visitor) -> Result<[u8; 32]> {
         }
         let locktime = c.take(4)?;
 
-        if !coinbase {
-            for (i, sig) in script_sigs.iter().enumerate() {
-                let w = match witness_ranges.get(i) {
-                    Some(&(a, b)) => &witness_items[a..b],
-                    None => &[][..],
-                };
-                v.input(sig, w);
-            }
-        }
+        let inputs: Vec<TxIn> = if tx_index == 0 {
+            Vec::new()
+        } else {
+            script_sigs
+                .iter()
+                .enumerate()
+                .map(|(i, sig)| TxIn {
+                    script_sig: sig,
+                    witness: match witness_ranges.get(i) {
+                        Some(&(a, b)) => &witness_items[a..b],
+                        None => &[],
+                    },
+                })
+                .collect()
+        };
+        v.tx(tx_index, &inputs, &outputs)
+            .with_context(|| format!("transaction #{tx_index}"))?;
 
         let mut h = Sha256::new();
         h.update(version);
@@ -127,7 +162,27 @@ pub fn scan_block(raw: &[u8], v: &mut impl Visitor) -> Result<[u8; 32]> {
     if merkle(txids) != merkle_root {
         bail!("merkle root mismatch (parser bug or corrupt block)");
     }
-    Ok(block_hash)
+    Ok(BlockInfo { hash })
+}
+
+/// Outputs spent by each transaction of a block, as served by
+/// `/rest/spenttxouts/<hash>.bin`: per transaction (coinbase included, with
+/// no entries), a list of (value, scriptPubKey).
+pub fn parse_spent_txouts(raw: &[u8]) -> Result<SpentTxOuts<'_>> {
+    let mut c = Cursor { b: raw, pos: 0 };
+    let n_tx = c.compact()?;
+    let mut out = Vec::with_capacity(n_tx);
+    for _ in 0..n_tx {
+        let n = c.compact()?;
+        let mut v = Vec::with_capacity(n);
+        for _ in 0..n {
+            let value = u64::from_le_bytes(c.take(8)?.try_into()?);
+            v.push((value, c.var_bytes()?));
+        }
+        out.push(v);
+    }
+    ensure!(c.pos == raw.len(), "trailing bytes in spent outputs");
+    Ok(out)
 }
 
 fn merkle(mut level: Vec<[u8; 32]>) -> [u8; 32] {
@@ -174,16 +229,19 @@ pub mod tests {
     #[derive(Default)]
     struct Collect {
         inputs: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
-        outputs: Vec<Vec<u8>>,
+        outputs: Vec<(u64, Vec<u8>)>,
     }
 
     impl Visitor for Collect {
-        fn input(&mut self, s: &[u8], w: &[&[u8]]) {
-            self.inputs
-                .push((s.to_vec(), w.iter().map(|x| x.to_vec()).collect()));
-        }
-        fn output(&mut self, s: &[u8]) {
-            self.outputs.push(s.to_vec());
+        fn tx(&mut self, _: usize, inputs: &[TxIn], outputs: &[TxOut]) -> Result<()> {
+            for i in inputs {
+                let w = i.witness.iter().map(|x| x.to_vec()).collect();
+                self.inputs.push((i.script_sig.to_vec(), w));
+            }
+            for o in outputs {
+                self.outputs.push((o.value, o.script.to_vec()));
+            }
+            Ok(())
         }
     }
 
@@ -191,14 +249,16 @@ pub mod tests {
     fn genesis_block() {
         let raw = hex(GENESIS);
         let mut v = Collect::default();
-        let h = scan_block(&raw, &mut v).unwrap();
+        let info = scan_block(&raw, &mut v).unwrap();
+        assert_eq!(block_time(&raw).unwrap(), 1231006505);
         assert_eq!(
-            to_display_hex(&h),
+            to_display_hex(&info.hash),
             "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f"
         );
         assert!(v.inputs.is_empty(), "coinbase input must be skipped");
         assert_eq!(v.outputs.len(), 1);
-        assert_eq!(v.outputs[0].len(), 67);
+        assert_eq!(v.outputs[0].0, 5_000_000_000);
+        assert_eq!(v.outputs[0].1.len(), 67);
     }
 
     #[test]
@@ -268,6 +328,25 @@ pub mod tests {
         assert_eq!(v.inputs[0].1.len(), 2);
         assert_eq!(v.inputs[0].1[1], pk.to_vec());
         assert_eq!(v.outputs.len(), 2);
+    }
+
+    #[test]
+    fn spent_txouts_format() {
+        // Captured from a mainnet node: coinbase (no entries), then one tx
+        // spending 0.51458723 BTC from a P2SH output.
+        let mut raw = vec![0x02, 0x00, 0x01];
+        raw.extend(51_458_723u64.to_le_bytes());
+        raw.push(23);
+        raw.extend([0xa9, 0x14]);
+        raw.extend([0x31; 20]);
+        raw.push(0x87);
+        let s = parse_spent_txouts(&raw).unwrap();
+        assert_eq!(s.len(), 2);
+        assert!(s[0].is_empty());
+        assert_eq!(s[1][0].0, 51_458_723);
+        assert_eq!(s[1][0].1.len(), 23);
+        raw.push(0);
+        assert!(parse_spent_txouts(&raw).is_err());
     }
 
     #[test]

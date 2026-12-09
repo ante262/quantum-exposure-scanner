@@ -5,13 +5,11 @@
 //! aggregate statistics.
 
 use crate::classify::{Space, Target, SPACES};
+use crate::history::{read_words, write_words};
 use anyhow::{ensure, Result};
-use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
-use std::path::Path;
+use std::io::{Read, Write};
 
 const BUCKET_BITS: u32 = 20;
-const STATE_MAGIC: &[u8; 8] = b"qscanst1";
 
 #[derive(Default)]
 struct SpaceSet {
@@ -94,49 +92,17 @@ impl Targets {
             .is_some_and(|i| s.revealed[i / 64] & (1 << (i % 64)) != 0)
     }
 
-    /// Saves scan progress. Written to a temp file first so a crash never
-    /// leaves a half-written state.
-    pub fn save_state(&self, path: &Path, base_hash: &str, next_height: u32) -> Result<()> {
-        let tmp = path.with_extension("tmp");
-        {
-            let mut w = BufWriter::new(File::create(&tmp)?);
-            w.write_all(STATE_MAGIC)?;
-            w.write_all(base_hash.as_bytes())?;
-            w.write_all(&next_height.to_le_bytes())?;
-            w.write_all(&self.hits.to_le_bytes())?;
-            for s in &self.sets {
-                w.write_all(&(s.keys.len() as u64).to_le_bytes())?;
-                for word in &s.revealed {
-                    w.write_all(&word.to_le_bytes())?;
-                }
-            }
-            w.into_inner()?.sync_all()?;
+    pub fn write(&self, w: &mut impl Write) -> Result<()> {
+        w.write_all(&self.hits.to_le_bytes())?;
+        for s in &self.sets {
+            w.write_all(&(s.keys.len() as u64).to_le_bytes())?;
+            write_words(w, &s.revealed)?;
         }
-        std::fs::rename(&tmp, path)?;
         Ok(())
     }
 
-    /// Restores progress saved by `save_state`. Returns the next height to scan.
-    pub fn load_state(&mut self, path: &Path, base_hash: &str) -> Result<u32> {
-        let mut r = BufReader::new(File::open(path)?);
-        let mut magic = [0u8; 8];
-        r.read_exact(&mut magic)?;
-        ensure!(
-            &magic == STATE_MAGIC,
-            "{} is not a qscan state file",
-            path.display()
-        );
-        let mut hash = vec![0u8; base_hash.len()];
-        r.read_exact(&mut hash)?;
-        ensure!(
-            hash == base_hash.as_bytes(),
-            "state file belongs to a different snapshot; delete {} to start over",
-            path.display()
-        );
-        let mut b4 = [0u8; 4];
+    pub fn read(&mut self, r: &mut impl Read) -> Result<()> {
         let mut b8 = [0u8; 8];
-        r.read_exact(&mut b4)?;
-        let next = u32::from_le_bytes(b4);
         r.read_exact(&mut b8)?;
         self.hits = u64::from_le_bytes(b8);
         for (s, space) in self.sets.iter_mut().zip(SPACES) {
@@ -145,13 +111,16 @@ impl Targets {
                 u64::from_le_bytes(b8) == s.keys.len() as u64,
                 "state file does not match snapshot ({space:?} count differs)"
             );
-            for word in &mut s.revealed {
-                r.read_exact(&mut b8)?;
-                *word = u64::from_le_bytes(b8);
-            }
+            read_words(r, &mut s.revealed)?;
         }
-        ensure!(r.read(&mut [0u8; 1])? == 0, "trailing data in state file");
-        Ok(next)
+        Ok(())
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.sets
+            .iter()
+            .map(|s| s.keys.len() * 8 + s.index.len() * 4 + s.revealed.len() * 8)
+            .sum()
     }
 }
 
@@ -191,23 +160,22 @@ mod tests {
 
     #[test]
     fn state_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("qscan-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("state.bin");
-
         let mut a = sample();
         a.reveal(Space::KeyHash, 1 << 63);
         a.reveal(Space::WitnessScriptHash, 42);
-        a.save_state(&path, "abc", 1234).unwrap();
+        let mut buf = Vec::new();
+        a.write(&mut buf).unwrap();
 
         let mut b = sample();
-        assert_eq!(b.load_state(&path, "abc").unwrap(), 1234);
+        b.read(&mut buf.as_slice()).unwrap();
         assert_eq!(b.hits, 2);
         assert!(b.is_revealed(t(Space::KeyHash, 1 << 63)));
         assert!(b.is_revealed(t(Space::WitnessScriptHash, 42)));
         assert!(!b.is_revealed(t(Space::KeyHash, 5)));
 
-        assert!(sample().load_state(&path, "xyz").is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
+        let mut other = Targets::default();
+        other.push(t(Space::KeyHash, 1));
+        other.finish();
+        assert!(other.read(&mut buf.as_slice()).is_err());
     }
 }

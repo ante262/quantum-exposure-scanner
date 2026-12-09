@@ -2,6 +2,7 @@ mod block;
 mod classify;
 mod encoding;
 mod hash;
+mod history;
 mod node;
 mod report;
 mod reuse;
@@ -44,9 +45,25 @@ enum Cmd {
         /// Bitcoin data directory (for the RPC cookie). Default: ~/.bitcoin
         #[arg(long)]
         datadir: Option<PathBuf>,
+        /// Memory for the set of revealed scripts. More means fewer false positives.
+        #[arg(long, default_value_t = 2048)]
+        bloom_mb: usize,
         #[arg(long)]
         json: Option<PathBuf>,
     },
+    /// Check block and spent-output parsing on recent blocks of a running node.
+    Probe {
+        /// First block height.
+        from: u32,
+        #[arg(long, default_value_t = 100)]
+        count: u32,
+        #[arg(long, default_value = "127.0.0.1:8332")]
+        node: String,
+    },
+}
+
+fn default_datadir() -> Result<PathBuf> {
+    Ok(PathBuf::from(std::env::var("HOME").context("HOME not set")?).join(".bitcoin"))
 }
 
 fn main() -> Result<()> {
@@ -57,16 +74,18 @@ fn main() -> Result<()> {
             state,
             node,
             datadir,
+            bloom_mb,
             json,
         } => {
             let datadir = match datadir {
                 Some(d) => d,
-                None => {
-                    PathBuf::from(std::env::var("HOME").context("HOME not set")?).join(".bitcoin")
-                }
+                None => default_datadir()?,
             };
             let node = node::Node::new(node, datadir);
-            reuse::run(&snapshot, &state, &node, json.as_deref())
+            reuse::run(&snapshot, &state, &node, bloom_mb, json.as_deref())
+        }
+        Cmd::Probe { from, count, node } => {
+            reuse::probe(&node::Node::new(node, default_datadir()?), from, count)
         }
     }
 }

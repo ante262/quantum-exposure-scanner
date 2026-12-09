@@ -5,9 +5,12 @@ public key is visible on chain.
 
 - **Phase 1 – `qscan utxo`**: classifies every UTXO by script type. P2PK, bare
   multisig and Taproot show the key directly.
-- **Phase 2 – `qscan reuse`**: reads every block while a node syncs and finds
-  P2PKH/P2WPKH/P2SH/P2WSH outputs whose key or script was already revealed by
-  an earlier spend (address reuse). Each block's merkle root is checked.
+- **Phase 2 – `qscan reuse`**: reads every block and its spent outputs while a
+  node syncs. Finds P2PKH/P2WPKH/P2SH/P2WSH outputs whose key or script was
+  already revealed (address reuse), and replays exposure month by month:
+  newly exposed, revealed later (balance left on an address after its first
+  spend), spent, and the exposed stock. The replayed final stock is checked
+  against the snapshot. Each block's merkle root is checked.
 
 ## Phase 1
 
@@ -21,27 +24,44 @@ cargo run --release -- utxo ~/utxo.dat --json utxo.json
 Works with a pruned node: blocks are read before pruning deletes them, and
 the node's network is paused if the scanner falls behind.
 
+Needs Bitcoin Core 30+ (`/rest/spenttxouts`) and about 7–8 GB of RAM besides
+the node: give WSL more memory first (`%UserProfile%\.wslconfig`, then
+`wsl --shutdown`):
+
+```ini
+[wsl2]
+memory=12GB
+```
+
 1. Add `rest=1` to `~/.bitcoin/bitcoin.conf`.
 2. First night:
    ```bash
    bitcoind -daemon -reindex        # pruned node: downloads the chain again
-   ./target/release/qscan reuse ~/utxo.dat --json reuse.json
+   ./target/release/qscan reuse ~/utxo.dat --bloom-mb 3072 --json reuse.json
    ```
 3. Following nights (no `-reindex`), same scanner command; it resumes from
    `reuse-state.bin`:
    ```bash
    bitcoind -daemon
-   ./target/release/qscan reuse ~/utxo.dat --json reuse.json
+   ./target/release/qscan reuse ~/utxo.dat --bloom-mb 3072 --json reuse.json
    ```
 
-The scanner waits while the node is stopped, and Ctrl+C saves progress.
+The scanner waits while the node is stopped, and Ctrl+C saves progress
+(progress is also saved every 20 minutes). `--bloom-mb` must stay the same
+across runs.
+
+`qscan probe <height> --count N` checks parsing against recent blocks of a
+running node.
 
 ## Notes
 
+- Revealed scripts are kept in a Bloom filter. A false positive makes a fresh
+  output count as exposed; the estimated rate is shown while scanning and in
+  the final consistency check.
 - Hashes are matched by 8-byte prefix; expected false matches over the whole
   chain are below 0.1.
-- Spent outputs' types are unknown when reading a block, so every plausible
-  key/script in an input is recorded. Extra hashes can't match unrelated
-  outputs.
+- Spent outputs come from the node's undo data, so every spent script is
+  matched exactly. Public keys seen in inputs and in P2PK/multisig outputs are
+  recorded too, so a key reused under another address type also counts.
 - Taproot script-path keys and keys reused across different script types
   (other than P2PK/multisig → P2PKH/P2WPKH) are not tracked.
