@@ -17,6 +17,8 @@ pub struct Node {
 pub struct ChainInfo {
     pub blocks: u32,
     pub pruneheight: Option<u32>,
+    /// False when the node runs with `prune=1` (prunes only on request).
+    pub automatic_pruning: Option<bool>,
 }
 
 pub enum Fetch<T> {
@@ -149,17 +151,26 @@ impl Node {
     }
 
     pub fn set_network_active(&self, active: bool) -> Result<()> {
-        let body = format!(
-            r#"{{"jsonrpc":"1.0","id":"qscan","method":"setnetworkactive","params":[{active}]}}"#
-        );
+        self.rpc("setnetworkactive", &active.to_string())
+            .map(|_| ())
+    }
+
+    /// Lets a manually pruned node (`prune=1`) delete blocks below `height`.
+    pub fn prune_blockchain(&self, height: u32) -> Result<()> {
+        self.rpc("pruneblockchain", &height.to_string()).map(|_| ())
+    }
+
+    fn rpc(&self, method: &str, param: &str) -> Result<Vec<u8>> {
+        let body =
+            format!(r#"{{"jsonrpc":"1.0","id":"qscan","method":"{method}","params":[{param}]}}"#);
         let (status, resp) = self.request("POST", "/", body.as_bytes(), true)?;
         if status != 200 {
             bail!(
-                "setnetworkactive: HTTP {status}: {}",
+                "{method}: HTTP {status}: {}",
                 String::from_utf8_lossy(&resp)
             );
         }
-        Ok(())
+        Ok(resp)
     }
 }
 

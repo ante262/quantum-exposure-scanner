@@ -23,10 +23,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Pause the node's network when the next block to read is this close to
-/// being pruned, and resume once we are this close to the node's tip.
-const PAUSE_MARGIN: u32 = 2_000;
-const RESUME_GAP: u32 = 100;
+/// Pause the node's network when it is this many blocks ahead of the scan,
+/// and resume at half of it. This bounds the disk used by unread blocks.
+const MAX_AHEAD: u32 = 10_000;
 /// The state holds gigabytes, so it is not saved too often.
 const SAVE_EVERY: Duration = Duration::from_secs(20 * 60);
 const STATE_MAGIC: &[u8; 8] = b"qscanst2";
@@ -470,9 +469,15 @@ fn scan(
         ctrlc::set_handler(move || stop.store(true, Ordering::Relaxed))?;
     }
     let mut waiting = false;
+    // Blocks below the last saved height are never needed again, even after a
+    // crash, so only those may be pruned.
+    let saved = std::cell::Cell::new(*height);
+    let mut prune_requested = 0u32;
     let save = |sc: &Scanner, h: u32| -> Result<()> {
         eprintln!("  saving progress at block {h} ...");
-        sc.save(state, base, h)
+        sc.save(state, base, h)?;
+        saved.set(h);
+        Ok(())
     };
 
     while *height <= tip_height {
@@ -508,8 +513,23 @@ fn scan(
                     state.display()
                 );
             }
-            net.set_paused(*height < p + PAUSE_MARGIN && info.blocks > *height + RESUME_GAP)?;
+            if info.automatic_pruning != Some(false) {
+                bail!(
+                    "the node prunes automatically and can delete blocks before they are read. \
+                     Set `prune=1` in bitcoin.conf (manual pruning: qscan tells the node what \
+                     it may delete) and restart bitcoind"
+                );
+            }
+            let keep_from = saved.get().saturating_sub(10);
+            if keep_from > prune_requested + 1_000 {
+                match node.prune_blockchain(keep_from) {
+                    Ok(()) => prune_requested = keep_from,
+                    Err(e) => eprintln!("  warning: pruneblockchain {keep_from} failed ({e:#})"),
+                }
+            }
         }
+        let limit = if net.paused { MAX_AHEAD / 2 } else { MAX_AHEAD };
+        net.set_paused(info.blocks > *height + limit)?;
         if info.blocks < *height {
             net.set_paused(false)?;
             std::thread::sleep(Duration::from_secs(2));
@@ -564,7 +584,7 @@ fn scan(
                 );
                 last_log = Instant::now();
             }
-            // Re-check the pruning margin regularly while catching up.
+            // Re-check how far ahead the node is regularly while catching up.
             if (*height - start_height).is_multiple_of(500) {
                 break;
             }

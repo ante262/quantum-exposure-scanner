@@ -21,8 +21,11 @@ cargo run --release -- utxo ~/utxo.dat --json utxo.json
 
 ## Phase 2 (second sync)
 
-Works with a pruned node: blocks are read before pruning deletes them, and
-the node's network is paused if the scanner falls behind.
+Works with a pruned node in manual mode (`prune=1`): the node deletes blocks
+only when the scanner has saved its progress past them, and its network is
+paused while it is more than 10 000 blocks ahead. Automatic pruning
+(`prune=<MB>`) is refused, because one prune can delete hundreds of thousands
+of small early blocks at once.
 
 Needs Bitcoin Core 30+ (`/rest/spenttxouts`) and about 7–8 GB of RAM besides
 the node: give WSL more memory first (`%UserProfile%\.wslconfig`, then
@@ -33,7 +36,7 @@ the node: give WSL more memory first (`%UserProfile%\.wslconfig`, then
 memory=12GB
 ```
 
-1. Add `rest=1` to `~/.bitcoin/bitcoin.conf`.
+1. In `~/.bitcoin/bitcoin.conf`: `rest=1` and `prune=1`.
 2. First night:
    ```bash
    bitcoind -daemon -reindex        # pruned node: downloads the chain again
