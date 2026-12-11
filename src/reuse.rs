@@ -23,9 +23,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Pause the node's network when it is this many blocks ahead of the scan,
-/// and resume at half of it. This bounds the disk used by unread blocks.
-const MAX_AHEAD: u32 = 10_000;
+/// The node and the scanner take turns: while the node validates it holds
+/// its chain lock, and a REST request can wait for minutes. So the scanner
+/// reads only while the node is idle. The node runs until it is MAX_AHEAD
+/// blocks ahead (this also bounds the disk used by unread blocks), then its
+/// network is paused; once it has finished validating, the scanner catches
+/// up to RESUME_AT blocks behind it and resumes the network.
+const MAX_AHEAD: u32 = 20_000;
+const RESUME_AT: u32 = 200;
+/// The node counts as idle when its height has not changed for this long.
+const NODE_IDLE: Duration = Duration::from_secs(5);
 /// The state holds gigabytes, so it is not saved too often.
 const SAVE_EVERY: Duration = Duration::from_secs(20 * 60);
 const STATE_MAGIC: &[u8; 8] = b"qscanst2";
@@ -488,6 +495,8 @@ fn scan(
     // crash, so only those may be pruned.
     let saved = std::cell::Cell::new(*height);
     let mut prune_requested = 0u32;
+    let mut last_blocks = 0u32;
+    let mut last_change = Instant::now();
     let save = |sc: &Scanner, h: u32| -> Result<()> {
         eprintln!("  saving progress at block {h} ...");
         sc.save(state, base, h)?;
@@ -543,10 +552,19 @@ fn scan(
                 }
             }
         }
-        let limit = if net.paused { MAX_AHEAD / 2 } else { MAX_AHEAD };
-        net.set_paused(info.blocks > *height + limit)?;
-        if info.blocks < *height {
+        if info.blocks != last_blocks {
+            last_blocks = info.blocks;
+            last_change = Instant::now();
+        }
+        let gap = info.blocks.min(tip_height).saturating_sub(*height);
+        if gap >= MAX_AHEAD {
+            net.set_paused(true)?;
+        } else if gap <= RESUME_AT {
             net.set_paused(false)?;
+        }
+        // Read only from an idle node: paused and done validating, or at the
+        // network's tip.
+        if info.blocks < *height || last_change.elapsed() < NODE_IDLE {
             std::thread::sleep(Duration::from_secs(2));
             continue;
         }
