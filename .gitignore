@@ -2,3 +2,6 @@
 *.dat
 *.json
 !Cargo.lock
+reuse*.log
+reuse-state.bin
+reuse-state.tmp
