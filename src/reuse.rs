@@ -261,14 +261,15 @@ fn load_targets(path: &Path) -> Result<Loaded> {
 /// Re-enables the node's network if we paused it, even on error.
 struct NetGuard<'a> {
     node: &'a Node,
-    paused: bool,
+    /// None until we set it: a previous run may have left the network paused.
+    paused: Option<bool>,
 }
 
 impl NetGuard<'_> {
     fn set_paused(&mut self, paused: bool) -> Result<()> {
-        if self.paused != paused {
+        if self.paused != Some(paused) {
             self.node.set_network_active(!paused)?;
-            self.paused = paused;
+            self.paused = Some(paused);
             eprintln!(
                 "  {} node network",
                 if paused { "paused" } else { "resumed" }
@@ -280,7 +281,7 @@ impl NetGuard<'_> {
 
 impl Drop for NetGuard<'_> {
     fn drop(&mut self) {
-        if self.paused {
+        if self.paused != Some(false) {
             if let Err(e) = self.node.set_network_active(true) {
                 eprintln!(
                     "WARNING: could not resume node network ({e:#}); run `bitcoin-cli setnetworkactive true`"
@@ -474,10 +475,7 @@ fn scan(
     base: &str,
     state: &Path,
 ) -> Result<bool> {
-    let mut net = NetGuard {
-        node,
-        paused: false,
-    };
+    let mut net = NetGuard { node, paused: None };
     let start = Instant::now();
     let start_height = *height;
     let mut last_save = Instant::now();
@@ -811,6 +809,8 @@ mod tests {
                 let hex = to_display_hex(&hash);
                 let (status, body): (&str, Vec<u8>) = match path.as_str() {
                     "/rest/chaininfo.json" => ("200 OK", br#"{"blocks":0}"#.to_vec()),
+                    // JSON-RPC (setnetworkactive).
+                    "/" => ("200 OK", br#"{"result":true,"error":null}"#.to_vec()),
                     "/rest/blockhashbyheight/0.bin" => ("200 OK", hash.to_vec()),
                     p if p == format!("/rest/block/{hex}.bin") => ("200 OK", raw.clone()),
                     p if p == format!("/rest/spenttxouts/{hex}.bin") => {
@@ -833,6 +833,7 @@ mod tests {
     fn end_to_end_against_fake_node() {
         let dir = std::env::temp_dir().join(format!("qscan-e2e-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".cookie"), "__cookie__:secret").unwrap();
 
         // Snapshot at the genesis block with one coin paying to Satoshi's P2PKH.
         let hash = crate::hash::sha256d(&genesis_raw()[..80]);
