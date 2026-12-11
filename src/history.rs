@@ -37,8 +37,10 @@ pub struct Month {
 }
 
 /// Compact open-addressing map from hash prefix to satoshis (16 bytes per
-/// slot, no per-entry overhead). Keys are uniformly random; 0 marks an empty
-/// slot, so key 0 is stored as 1 (a negligible extra collision).
+/// slot, no per-entry overhead). Keys are not always random: data stuffed
+/// into fake hashes (ASCII text, zeros) shares long prefixes, so slots are
+/// chosen from a mixed key. 0 marks an empty slot, so key 0 is stored as 1
+/// (a negligible extra collision).
 pub struct HiddenMap {
     slots: Vec<(u64, u64)>,
     len: usize,
@@ -63,8 +65,13 @@ impl HiddenMap {
         k.max(1)
     }
 
+    /// Entries this map holds before it grows.
+    pub fn capacity(&self) -> usize {
+        (self.slots.len() as f64 * MAX_LOAD) as usize
+    }
+
     fn home(&self, k: u64) -> usize {
-        ((k as u128 * self.slots.len() as u128) >> 64) as usize
+        ((splitmix(k) as u128 * self.slots.len() as u128) >> 64) as usize
     }
 
     fn next(&self, i: usize) -> usize {
@@ -429,7 +436,11 @@ impl History {
         read_words(r, &mut self.bloom.words)?;
 
         let n = read_u64(r)? as usize;
-        self.hidden = HiddenMap::with_capacity(n.max(self.hidden.len()));
+        // Keep the table sized for the whole scan: a table refilled to its
+        // maximum load would probe long chains until it grows.
+        if n > self.hidden.capacity() / 2 {
+            self.hidden = HiddenMap::with_capacity(2 * n);
+        }
         let mut pair = [0u8; 16];
         for _ in 0..n {
             r.read_exact(&mut pair)?;
@@ -518,6 +529,26 @@ mod tests {
         a.sort();
         b.sort();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn hidden_map_spreads_clustered_keys() {
+        // Fake hashes holding ASCII text share their high bytes.
+        let mut m = HiddenMap::with_capacity(200_000);
+        for i in 0..100_000u64 {
+            m.insert(0x2020_2020_0000_0000 | i, i);
+        }
+        let mut longest = 0;
+        let mut run = 0;
+        for &(k, _) in &m.slots {
+            run = if k != 0 { run + 1 } else { 0 };
+            longest = longest.max(run);
+        }
+        assert!(longest < 100, "probe cluster of {longest} slots");
+        for i in 0..100_000u64 {
+            assert_eq!(m.remove(0x2020_2020_0000_0000 | i), Some(i));
+        }
+        assert_eq!(m.len(), 0);
     }
 
     #[test]

@@ -40,13 +40,13 @@ memory=12GB
 2. First night:
    ```bash
    bitcoind -daemon -reindex        # pruned node: downloads the chain again
-   ./target/release/qscan reuse ~/utxo.dat --bloom-mb 3072 --json reuse.json
+   ./target/release/qscan reuse ~/utxo.dat --bloom-mb 2048 --json reuse.json
    ```
 3. Following nights (no `-reindex`), same scanner command; it resumes from
    `reuse-state.bin`:
    ```bash
    bitcoind -daemon
-   ./target/release/qscan reuse ~/utxo.dat --bloom-mb 3072 --json reuse.json
+   ./target/release/qscan reuse ~/utxo.dat --bloom-mb 2048 --json reuse.json
    ```
 
 The scanner waits while the node is stopped, and Ctrl+C saves progress

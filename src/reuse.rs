@@ -36,6 +36,9 @@ pub struct Scanner {
     pub history: History,
     pub inputs: u64,
     pub outputs: u64,
+    /// Time spent per phase since the last progress line:
+    /// fetch, spends, target reveals, history reveals, new outputs.
+    pub prof: [Duration; 5],
 }
 
 impl Scanner {
@@ -49,6 +52,7 @@ impl Scanner {
             targets,
             inputs: 0,
             outputs: 0,
+            prof: [Duration::ZERO; 5],
         }
     }
 
@@ -157,6 +161,7 @@ impl Visitor for Analyzer<'_, '_> {
         sc.outputs += outputs.len() as u64;
         self.reveals.clear();
 
+        let t0 = Instant::now();
         // 1. Spends, judged by what was visible before this transaction.
         for &(value, script) in spent {
             let t = classify_script(script);
@@ -185,16 +190,26 @@ impl Visitor for Analyzer<'_, '_> {
                 push_keys(&mut self.reveals, o.script);
             }
         }
+        let t1 = Instant::now();
         for &r in &self.reveals {
             sc.targets.reveal(r.space, r.prefix);
+        }
+        let t2 = Instant::now();
+        for &r in &self.reveals {
             sc.history.reveal(r);
         }
+        let t3 = Instant::now();
 
         // 3. New outputs.
         for o in outputs {
             let t = classify_script(o.script);
             sc.history.create(o.value, t, hash_target(t, o.script));
         }
+        let t4 = Instant::now();
+        sc.prof[1] += t1 - t0;
+        sc.prof[2] += t2 - t1;
+        sc.prof[3] += t3 - t2;
+        sc.prof[4] += t4 - t3;
         Ok(())
     }
 }
@@ -538,7 +553,10 @@ fn scan(
 
         // Process everything the node has validated so far.
         while *height <= info.blocks.min(tip_height) && !stop.load(Ordering::Relaxed) {
-            let f = match fetch(node, *height) {
+            let tf = Instant::now();
+            let fetched = fetch(node, *height);
+            sc.prof[0] += tf.elapsed();
+            let f = match fetched {
                 Ok(Some(f)) => f,
                 // Reorg or block pruned (caught by the check above): re-check chain info.
                 Ok(None) => {
@@ -581,6 +599,13 @@ fn scan(
                     btc(sc.history.stock()),
                     sc.history.hidden_scripts(),
                     sc.history.bloom().false_positive_rate() * 100.0
+                );
+                let p = std::mem::take(&mut sc.prof).map(|d| d.as_secs_f64());
+                eprintln!(
+                    "    last {:.0}s: fetch {:.1}s, spends {:.1}s, target reveals {:.1}s, \
+                     history reveals {:.1}s, new outputs {:.1}s",
+                    last_log.elapsed().as_secs_f64().min(3600.0),
+                    p[0], p[1], p[2], p[3], p[4]
                 );
                 last_log = Instant::now();
             }
