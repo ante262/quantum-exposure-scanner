@@ -605,7 +605,11 @@ fn scan(
                     "    last {:.0}s: fetch {:.1}s, spends {:.1}s, target reveals {:.1}s, \
                      history reveals {:.1}s, new outputs {:.1}s",
                     last_log.elapsed().as_secs_f64().min(3600.0),
-                    p[0], p[1], p[2], p[3], p[4]
+                    p[0],
+                    p[1],
+                    p[2],
+                    p[3],
+                    p[4]
                 );
                 last_log = Instant::now();
             }
