@@ -26,17 +26,21 @@ Findings:
 1. **A third of all bitcoin is exposed today.** Address reuse accounts for
    72% of the exposed coins. Old P2PK coins from 2009–2010, often discussed as
    "Satoshi's coins", are about 1.7 M BTC of the 6.8 M.
-2. **Exposure is growing, not shrinking.** The exposed stock rose from 5.4 M
-   BTC at the end of 2020 to 6.4 M at the end of 2024 and about 7 M in 2026.
-   No year since 2021 has shown a net migration away from exposed addresses.
+2. **Exposure grew for years, until December 2026.** The exposed stock rose
+   every year from 2021: from 5.4 M BTC at the end of 2020 to 6.4 M at the
+   end of 2024, 6.9 M at the end of 2025 and 7.4 M at the end of November
+   2026. In the first days of December a single migration removed most of
+   that year's growth, leaving 2026 about flat (+93,000 BTC, within the
+   replay's error).
 3. **Exposure is created by active wallets.** Almost half of the exposed coins
    (3.3 M BTC) sit in outputs created since June 2025 (block 900,000). The
    risk comes mostly from wallets that keep reusing addresses, not from coins
    that have been dormant for years.
 4. **Large migrations do happen, and they show.** On 6 December 2026 about
    235,000 BTC left a single, heavily reused P2SH address for fresh P2WPKH
-   addresses. It is the largest one-day move to safety in the period we
-   audited (below).
+   addresses, one day after Binance announced that it would move its cold
+   wallet funds to fresh addresses. It is the largest one-day move to safety
+   in the period we audited (below).
 
 ![Quantum-exposed bitcoin, end of each month](exposed-stock.svg)
 
@@ -72,8 +76,13 @@ drop falls on a single day:
 Between 14:19 and 17:30 UTC on 6 December, the P2SH address
 `34xp4vRoCGJym3xR7yCVPFHoCNxv4Twseo` spent 116 outputs of exactly 2,000 BTC,
 plus 10 smaller ones, in six transactions. Each transaction paid everything
-to one new P2WPKH address. Block explorers commonly label this address as an exchange
-cold wallet. The largest of these transactions:
+to one new P2WPKH address. Block explorers commonly label this address as an
+exchange cold wallet. The day before, Binance had announced that it would
+move cold wallet funds "in batches to fresh addresses with unexposed public
+keys"
+([Quantum Computing Report](https://quantumcomputingreport.com/binance-commits-10-million-to-post-quantum-blockchain-security-program-and-cold-wallet-migration/)).
+The chain alone does not tell us who owns the address. The largest of these
+transactions:
 
 | Transaction | Block | BTC | Inputs → outputs |
 |---|---:|---:|---|
@@ -85,6 +94,37 @@ cold wallet. The largest of these transactions:
 The new addresses are safe only until they spend. Once they spend and are
 reused, they are exposed again. The full audit output is in
 [`december-2026-audit.txt`](december-2026-audit.txt).
+
+## Comparison with other estimates
+
+| Source | Date of data | Exposed BTC | By output type | By reuse |
+|---|---|---:|---:|---:|
+| This report | block 979,516, 10 Dec 2026 | 6.81 M (33.8%) | 1.88 M | 4.93 M |
+| [Glassnode](https://quantum.glassnode.com/) | 13 Dec 2026 | 6.35 M (31.6%) | 1.86 M | 4.49 M |
+| [Project Eleven](https://report.projecteleven.com/section-2/elliptic-curve-digital-signatures) | block 936,882, Feb 2026 | 6.91 M (about 33%) | 1.92 M | 4.99 M |
+| CoinShares | Feb 2026 | 1.6 M (8%) | mostly P2PK | not counted |
+
+The Project Eleven and CoinShares figures are as summarised by
+[Cointribune](https://www.cointribune.com/en/quantum-risk-8-to-35-of-bitcoin-exposed/),
+which also notes that the widely quoted figures from ARK Invest (about 35%)
+and from Coinbase's advisory board (about 7 M BTC) build on Project Eleven's
+data.
+
+- **Exposed by output type** agrees within about 3% across all sources that
+  count it.
+- **Reuse** is where estimates differ. CoinShares leaves it out and treats it
+  as a temporary risk. Our figure is close to Project Eleven's and 0.44 M
+  above Glassnode's. A likely cause is that we also count P2SH and P2WSH
+  scripts revealed by earlier spends, and keys revealed inside multisig
+  spends. Glassnode's page does not say whether it counts these.
+- **Trend.** Glassnode reports a decline from 6.73 M BTC a year earlier. Our
+  replay shows growth through November 2026 and the December migration
+  taking most of it back, leaving the year about flat. The two disagree on the
+  direction of the year's change. Our replay carries the error described
+  below, and the methods differ, so this is still open.
+- **What this report adds.** The code and data are open, so the figures can
+  be checked block by block on any node. The flows reach back month by month
+  to 2009, and single migrations can be traced to their transactions.
 
 ## Method
 
