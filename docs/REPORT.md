@@ -57,7 +57,7 @@ output.
 
 Only three years show a net move out of exposure: 2011 (−35,000 BTC), 2017
 (−114,000 BTC) and 2020 (−621,000 BTC). 2020 is the largest such year in the
-chain's history, more than twice the December 2026 migration. This report
+chain's history, nearly twice the drop of early December 2026. This report
 does not explain it yet. Those blocks are no longer on our pruned node;
 running `qscan audit` over 2020 is the obvious next step.
 
