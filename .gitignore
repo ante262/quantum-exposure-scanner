@@ -5,3 +5,4 @@
 reuse*.log
 reuse-state.bin
 reuse-state.tmp
+!docs/data/*.json

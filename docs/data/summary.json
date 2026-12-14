@@ -1,0 +1,167 @@
+{
+  "snapshot": {
+    "network": "mainnet",
+    "base_block_hash": "00000000000000000000bd9f0aea4058d6adb763b2d4ce49ebc6e5f3005818b1",
+    "total": {
+      "outputs": 161461729,
+      "sats": 2012326045505403
+    },
+    "by_type": {
+      "P2pkCompressed": {
+        "outputs": 10181,
+        "sats": 563583750843
+      },
+      "P2pkUncompressed": {
+        "outputs": 34418,
+        "sats": 168863295394697
+      },
+      "BareMultisig": {
+        "outputs": 2568785,
+        "sats": 6748118718
+      },
+      "P2tr": {
+        "outputs": 52027298,
+        "sats": 18616352145447
+      },
+      "P2pkh": {
+        "outputs": 42906993,
+        "sats": 440534287754180
+      },
+      "P2wpkh": {
+        "outputs": 49630234,
+        "sats": 877435495483879
+      },
+      "P2sh": {
+        "outputs": 11314491,
+        "sats": 326426884105137
+      },
+      "P2wsh": {
+        "outputs": 2850735,
+        "sats": 179617583496598
+      },
+      "Anchor": {
+        "outputs": 2,
+        "sats": 40
+      },
+      "FutureWitness": {
+        "outputs": 98233,
+        "sats": 54469255
+      },
+      "NonStandard": {
+        "outputs": 20359,
+        "sats": 261760786609
+      }
+    },
+    "by_exposure": {
+      "Exposed": {
+        "outputs": 54640682,
+        "sats": 188049979409705
+      },
+      "ExposedByReuse": {
+        "outputs": 43770680,
+        "sats": 492588103210967
+      },
+      "HashedNeedsHistory": {
+        "outputs": 62931773,
+        "sats": 1331426147628827
+      },
+      "NoKey": {
+        "outputs": 2,
+        "sats": 40
+      },
+      "Unknown": {
+        "outputs": 118592,
+        "sats": 261815255864
+      }
+    },
+    "exposed_by_era": {
+      "0": {
+        "outputs": 25351,
+        "sats": 127379212000000
+      },
+      "50000": {
+        "outputs": 8315,
+        "sats": 41509574325992
+      },
+      "100000": {
+        "outputs": 115646,
+        "sats": 8126336256014
+      },
+      "150000": {
+        "outputs": 216660,
+        "sats": 4397397585060
+      },
+      "200000": {
+        "outputs": 913513,
+        "sats": 4909828886702
+      },
+      "250000": {
+        "outputs": 562645,
+        "sats": 5384969300052
+      },
+      "300000": {
+        "outputs": 1101836,
+        "sats": 3298694306632
+      },
+      "350000": {
+        "outputs": 1660934,
+        "sats": 3186558512426
+      },
+      "400000": {
+        "outputs": 1570844,
+        "sats": 4243148307650
+      },
+      "450000": {
+        "outputs": 1326549,
+        "sats": 8886504926454
+      },
+      "500000": {
+        "outputs": 1441098,
+        "sats": 6011053313541
+      },
+      "550000": {
+        "outputs": 4118873,
+        "sats": 7425465284545
+      },
+      "600000": {
+        "outputs": 2110293,
+        "sats": 4551974205011
+      },
+      "650000": {
+        "outputs": 1557741,
+        "sats": 8573341626868
+      },
+      "700000": {
+        "outputs": 1474404,
+        "sats": 7194857236785
+      },
+      "750000": {
+        "outputs": 10604590,
+        "sats": 27319586663101
+      },
+      "800000": {
+        "outputs": 33745215,
+        "sats": 21292542494870
+      },
+      "850000": {
+        "outputs": 18647315,
+        "sats": 56280872432410
+      },
+      "900000": {
+        "outputs": 10270425,
+        "sats": 93500442612076
+      },
+      "950000": {
+        "outputs": 6939115,
+        "sats": 237165722344483
+      }
+    },
+    "history_scanned": true
+  },
+  "check": {
+    "exposed_in_snapshot_sats": 680638082620672,
+    "exposed_by_history_sats": 699197502418377,
+    "anomalies": 0,
+    "bloom_false_positive_rate": 0.024484922624509638
+  }
+}

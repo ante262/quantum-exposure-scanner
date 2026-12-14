@@ -3,6 +3,10 @@
 Measures how much bitcoin a quantum (Shor) attacker could steal: coins whose
 public key is visible on chain.
 
+**Results (block 979,516, December 2026): 6.81 M BTC, 33.8% of supply, is
+exposed, and the exposed stock is still growing.** See the
+[report](docs/REPORT.md).
+
 - **Phase 1 – `qscan utxo`**: classifies every UTXO by script type. P2PK, bare
   multisig and Taproot show the key directly.
 - **Phase 2 – `qscan reuse`**: reads every block and its spent outputs while a
@@ -22,8 +26,10 @@ cargo run --release -- utxo ~/utxo.dat --json utxo.json
 ## Phase 2 (second sync)
 
 Works with a pruned node in manual mode (`prune=1`): the node deletes blocks
-only when the scanner has saved its progress past them, and its network is
-paused while it is more than 10 000 blocks ahead. Automatic pruning
+only when the scanner has saved its progress past them. Node and scanner take
+turns: the node runs until it is 20 000 blocks ahead, then its network is
+paused while the scanner catches up (a validating node answers REST requests
+slowly). Automatic pruning
 (`prune=<MB>`) is refused, because one prune can delete hundreds of thousands
 of small early blocks at once.
 
@@ -55,6 +61,11 @@ across runs.
 
 `qscan probe <height> --count N` checks parsing against recent blocks of a
 running node.
+
+`qscan audit <from> <to> --warmup-from <height>` lists the transactions that
+moved the most coins into and out of exposure in a block range (the blocks
+must still be on the node). `scripts/charts.py` draws the report's charts.
+
 
 ## Notes
 

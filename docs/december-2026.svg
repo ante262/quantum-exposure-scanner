@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="360" viewBox="0 0 720 360" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" role="img" aria-label="Net change in quantum-exposed bitcoin per day, December 2026">
+<rect width="720" height="360" fill="#ffffff"/>
+<text x="64" y="26" font-size="15" font-weight="600" fill="#191919">Net change in quantum-exposed bitcoin per day, December 2026</text>
+<text x="64" y="45" font-size="12" fill="#666666">Thousand BTC, blocks 978,256–979,516</text>
+<text x="64" y="350" font-size="11" fill="#666666">Lower bound: only keys revealed since block 974,097 count. 10 Dec is a partial day.</text>
+<line x1="64" x2="696" y1="308.0" y2="308.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="56.0" y="312.0" font-size="12" fill="#666666" text-anchor="end" font-weight="400">-300k</text>
+<line x1="64" x2="696" y1="248.5" y2="248.5" stroke="#e6e6e6" stroke-width="1"/>
+<text x="56.0" y="252.5" font-size="12" fill="#666666" text-anchor="end" font-weight="400">-200k</text>
+<line x1="64" x2="696" y1="189.0" y2="189.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="56.0" y="193.0" font-size="12" fill="#666666" text-anchor="end" font-weight="400">-100k</text>
+<line x1="64" x2="696" y1="129.5" y2="129.5" stroke="#666666" stroke-width="1"/>
+<text x="56.0" y="133.5" font-size="12" fill="#666666" text-anchor="end" font-weight="400">0</text>
+<line x1="64" x2="696" y1="70.0" y2="70.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="56.0" y="74.0" font-size="12" fill="#666666" text-anchor="end" font-weight="400">+100k</text>
+<path d="M74.2,129.5 V129.5 Q74.2,127.5 76.2,127.5 H115.0 Q117.0,127.5 117.0,129.5 V129.5 Z" fill="#ec4647"/>
+<text x="95.6" y="326.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">01 Dec</text>
+<path d="M137.4,129.5 V133.9 Q137.4,137.9 141.4,137.9 H176.2 Q180.2,137.9 180.2,133.9 V129.5 Z" fill="#257de0"/>
+<text x="158.8" y="326.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">02</text>
+<path d="M200.6,129.5 V103.4 Q200.6,99.4 204.6,99.4 H239.4 Q243.4,99.4 243.4,103.4 V129.5 Z" fill="#ec4647"/>
+<text x="222.0" y="326.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">03</text>
+<path d="M263.8,129.5 V129.5 Q263.8,132.6 266.8,132.6 H303.6 Q306.6,132.6 306.6,129.5 V129.5 Z" fill="#257de0"/>
+<text x="285.2" y="326.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">04</text>
+<path d="M327.0,129.5 V172.3 Q327.0,176.3 331.0,176.3 H365.8 Q369.8,176.3 369.8,172.3 V129.5 Z" fill="#257de0"/>
+<text x="348.4" y="326.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">05</text>
+<path d="M390.2,129.5 V281.1 Q390.2,285.1 394.2,285.1 H429.0 Q433.0,285.1 433.0,281.1 V129.5 Z" fill="#257de0"/>
+<text x="411.6" y="326.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">06</text>
+<text x="411.6" y="301.1" font-size="12" fill="#191919" text-anchor="middle" font-weight="600">-261k</text>
+<path d="M453.4,129.5 V132.8 Q453.4,136.8 457.4,136.8 H492.2 Q496.2,136.8 496.2,132.8 V129.5 Z" fill="#257de0"/>
+<text x="474.8" y="326.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">07</text>
+<path d="M516.6,129.5 V136.1 Q516.6,140.1 520.6,140.1 H555.4 Q559.4,140.1 559.4,136.1 V129.5 Z" fill="#257de0"/>
+<text x="538.0" y="326.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">08</text>
+<path d="M579.8,129.5 V130.2 Q579.8,134.2 583.8,134.2 H618.6 Q622.6,134.2 622.6,130.2 V129.5 Z" fill="#257de0"/>
+<text x="601.2" y="326.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">09</text>
+<path d="M643.0,129.5 V134.4 Q643.0,138.4 647.0,138.4 H681.8 Q685.8,138.4 685.8,134.4 V129.5 Z" fill="#257de0"/>
+<text x="664.4" y="326.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">10</text>
+<rect x="446" y="50" width="10" height="10" rx="2" fill="#ec4647"/>
+<text x="460.0" y="59.0" font-size="12" fill="#666666" text-anchor="start" font-weight="400">more exposed</text>
+<rect x="556" y="50" width="10" height="10" rx="2" fill="#257de0"/>
+<text x="570.0" y="59.0" font-size="12" fill="#666666" text-anchor="start" font-weight="400">moved to safety</text>
+</svg>
