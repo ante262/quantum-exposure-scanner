@@ -95,7 +95,11 @@ def bar_path(x, w, y0, y1, r=4):
 
 
 def millions(v):
-    return f"{v:g} M"
+    return f"{v:g} M" if v else "0"
+
+
+def signed_millions(v):
+    return f"{v:+g} M" if v else "0"
 
 
 def thousands(v):
@@ -133,7 +137,7 @@ def stock_chart(months, exact_btc, out):
     svg.save(out)
 
 
-def bars_chart(labels, values_k, title, subtitle, caveat, out, label_at, tick_every=1):
+def bars_chart(labels, values_k, title, subtitle, caveat, out, label_at, tick_every=1, fmt=None):
     svg = Svg(title, subtitle, caveat)
     lo, hi = min(0, min(values_k)), max(0, max(values_k))
     ticks = nice_ticks(lo, hi)
@@ -142,7 +146,7 @@ def bars_chart(labels, values_k, title, subtitle, caveat, out, label_at, tick_ev
     def y_of(v):
         return y0 - (y0 - y1) * (v - ticks[0]) / (ticks[-1] - ticks[0])
 
-    y_axis(svg, ticks, y_of, thousands)
+    y_axis(svg, ticks, y_of, fmt or thousands)
     band = (x1 - x0) / len(values_k)
     base = y_of(0)
     for i, (lab, v) in enumerate(zip(labels, values_k)):
@@ -195,7 +199,7 @@ def main():
         years[m[:4]] = v["stock_end"]
     net, prev = {}, 0
     for y, s in years.items():
-        net[y] = (s - prev) / SATS / 1e3
+        net[y] = (s - prev) / SATS / 1e6
         prev = s
     labels = [y for y in net if y >= "2011"]
     vals = [net[y] for y in labels]
@@ -203,10 +207,11 @@ def main():
         [y[2:] if y != "2011" else y for y in labels],
         vals,
         "Net change in quantum-exposed bitcoin per year",
-        "Thousand BTC: coins becoming exposed minus exposed coins spent, 2011–2026",
+        "Million BTC: coins becoming exposed minus exposed coins spent, 2011–2026",
         "2026 runs to 10 December. History replay: overstates inflows slightly (see report).",
         outdir / "net-per-year.svg",
-        {"20": f"{net['2020']:+.0f}k", "25": f"{net['2025']:+.0f}k"},
+        {"20": f"{net['2020']:+.2f} M", "25": f"{net['2025']:+.2f} M"},
+        fmt=signed_millions,
     )
 
     days = re.findall(r"^(2026-12-\d\d)\s+\d+\s+\d+\s+\d+\s+([+-]\d+)$", audit.read_text(), re.M)

@@ -55,6 +55,12 @@ output.
 
 ![Net change in quantum-exposed bitcoin per year](net-per-year.svg)
 
+Only three years show a net move out of exposure: 2011 (−35,000 BTC), 2017
+(−114,000 BTC) and 2020 (−621,000 BTC). 2020 is the largest such year in the
+chain's history, more than twice the December 2026 migration. This report
+does not explain it yet. Those blocks are no longer on our pruned node;
+running `qscan audit` over 2020 is the obvious next step.
+
 Gross flows are much larger than the net change. In 2026 alone, exposed
 outputs worth 265 M BTC were spent, and almost as much came back in. Gross
 volume sent to exposed output types, mostly Taproot, rose from 4.1 M BTC in
