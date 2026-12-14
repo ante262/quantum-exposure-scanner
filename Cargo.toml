@@ -3,7 +3,7 @@ name = "qscan"
 version = "0.1.0"
 edition = "2021"
 description = "Measures how much bitcoin sits behind public keys exposed to a quantum (Shor) attacker"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 anyhow = "1"

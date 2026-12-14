@@ -79,3 +79,9 @@ must still be on the node). `scripts/charts.py` draws the report's charts.
   recorded too, so a key reused under another address type also counts.
 - Taproot script-path keys and keys reused across different script types
   (other than P2PK/multisig → P2PKH/P2WPKH) are not tracked.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. The report and data in `docs/` are
+under the same terms.
