@@ -150,6 +150,26 @@ fn push_keys(out: &mut Vec<Target>, script: &[u8]) {
     out.extend(pushes(script).filter(|p| is_pubkey(p)).map(key_of));
 }
 
+/// Public keys a transaction shows. A key seen inside a multisig or
+/// P2SH-wrapped spend also exposes any P2PKH/P2WPKH address of the same key.
+pub(crate) fn key_reveals(out: &mut Vec<Target>, inputs: &[TxIn], outputs: &[TxOut]) {
+    for i in inputs {
+        push_keys(out, i.script_sig);
+        if let Some(redeem) = pushes(i.script_sig).last() {
+            push_keys(out, redeem);
+        }
+        out.extend(i.witness.iter().filter(|w| is_pubkey(w)).map(|w| key_of(w)));
+        if let Some(script) = i.witness.last() {
+            push_keys(out, script);
+        }
+    }
+    for o in outputs {
+        if classify_script(o.script).exposure() == Exposure::Exposed {
+            push_keys(out, o.script);
+        }
+    }
+}
+
 impl Visitor for Analyzer<'_, '_> {
     fn tx(&mut self, index: usize, inputs: &[TxIn], outputs: &[TxOut]) -> Result<()> {
         let spent = self
@@ -178,25 +198,8 @@ impl Visitor for Analyzer<'_, '_> {
         }
 
         // 2. What this transaction reveals: the spent scripts themselves
-        //    (above), plus every public key it shows. A key seen inside a
-        //    multisig or P2SH-wrapped spend also exposes any P2PKH/P2WPKH
-        //    address of the same key.
-        for i in inputs {
-            push_keys(&mut self.reveals, i.script_sig);
-            if let Some(redeem) = pushes(i.script_sig).last() {
-                push_keys(&mut self.reveals, redeem);
-            }
-            self.reveals
-                .extend(i.witness.iter().filter(|w| is_pubkey(w)).map(|w| key_of(w)));
-            if let Some(script) = i.witness.last() {
-                push_keys(&mut self.reveals, script);
-            }
-        }
-        for o in outputs {
-            if classify_script(o.script).exposure() == Exposure::Exposed {
-                push_keys(&mut self.reveals, o.script);
-            }
-        }
+        //    (above), plus every public key it shows.
+        key_reveals(&mut self.reveals, inputs, outputs);
         let t1 = Instant::now();
         for &r in &self.reveals {
             sc.targets.reveal(r.space, r.prefix);
@@ -291,15 +294,15 @@ impl Drop for NetGuard<'_> {
     }
 }
 
-struct Fetched {
-    hash: [u8; 32],
-    block: Vec<u8>,
-    spent: Vec<u8>,
+pub(crate) struct Fetched {
+    pub hash: [u8; 32],
+    pub block: Vec<u8>,
+    pub spent: Vec<u8>,
 }
 
 /// Block at `height` with its spent outputs, or `None` if the node does not
 /// have them (yet, or any more).
-fn fetch(node: &Node, height: u32) -> Result<Option<Fetched>> {
+pub(crate) fn fetch(node: &Node, height: u32) -> Result<Option<Fetched>> {
     let Fetch::Ok(hash) = node.block_hash(height)? else {
         return Ok(None);
     };

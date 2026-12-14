@@ -481,16 +481,28 @@ pub fn read_words(r: &mut impl Read, words: &mut [u64]) -> Result<()> {
 
 /// "YYYY-MM" for a Unix timestamp (UTC).
 pub fn month_of(unix: u32) -> String {
-    // Howard Hinnant's civil_from_days.
+    let (y, m, _) = civil(unix);
+    format!("{y:04}-{m:02}")
+}
+
+/// "YYYY-MM-DD" for a Unix timestamp (UTC).
+pub fn date_of(unix: u32) -> String {
+    let (y, m, d) = civil(unix);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Howard Hinnant's civil_from_days.
+fn civil(unix: u32) -> (i64, i64, i64) {
     let z = unix as i64 / 86_400 + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + (m <= 2) as i64;
-    format!("{y:04}-{m:02}")
+    (y, m, d)
 }
 
 #[cfg(test)]
@@ -554,6 +566,8 @@ mod tests {
     #[test]
     fn months() {
         assert_eq!(month_of(1231006505), "2009-01"); // genesis
+        assert_eq!(date_of(1231006505), "2009-01-03");
+        assert_eq!(date_of(1709251199), "2024-02-29");
         assert_eq!(month_of(1_704_067_199), "2023-12");
         assert_eq!(month_of(1_704_067_200), "2024-01");
         assert_eq!(month_of(1_709_164_800), "2024-02"); // 2024-02-29

@@ -1,3 +1,4 @@
+mod audit;
 mod block;
 mod classify;
 mod encoding;
@@ -51,6 +52,22 @@ enum Cmd {
         #[arg(long)]
         json: Option<PathBuf>,
     },
+    /// Show which transactions moved coins into and out of exposure over a
+    /// block range (to check a month of the flow table).
+    Audit {
+        /// First block to report.
+        from: u32,
+        /// Last block to report.
+        to: u32,
+        /// Start collecting revealed keys here (blocks must still be on the node).
+        #[arg(long)]
+        warmup_from: Option<u32>,
+        /// How many of the largest moves to list.
+        #[arg(long, default_value_t = 25)]
+        top: usize,
+        #[arg(long, default_value = "127.0.0.1:8332")]
+        node: String,
+    },
     /// Check block and spent-output parsing on recent blocks of a running node.
     Probe {
         /// First block height.
@@ -84,6 +101,19 @@ fn main() -> Result<()> {
             let node = node::Node::new(node, datadir);
             reuse::run(&snapshot, &state, &node, bloom_mb, json.as_deref())
         }
+        Cmd::Audit {
+            from,
+            to,
+            warmup_from,
+            top,
+            node,
+        } => audit::run(
+            &node::Node::new(node, default_datadir()?),
+            warmup_from.unwrap_or(from),
+            from,
+            to,
+            top,
+        ),
         Cmd::Probe { from, count, node } => {
             reuse::probe(&node::Node::new(node, default_datadir()?), from, count)
         }

@@ -150,6 +150,18 @@ impl Node {
         self.rest(&format!("/rest/spenttxouts/{display_hash}.bin"))
     }
 
+    /// Transaction ids of a block, in block order.
+    pub fn block_txids(&self, display_hash: &str) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct B {
+            tx: Vec<String>,
+        }
+        match self.rest(&format!("/rest/block/notxdetails/{display_hash}.json"))? {
+            Fetch::Ok(b) => Ok(serde_json::from_slice::<B>(&b)?.tx),
+            Fetch::NotFound => bail!("block {display_hash} not found"),
+        }
+    }
+
     pub fn set_network_active(&self, active: bool) -> Result<()> {
         self.rpc("setnetworkactive", &active.to_string())
             .map(|_| ())
