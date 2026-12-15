@@ -156,7 +156,7 @@ impl HiddenMap {
     }
 }
 
-fn key(t: Target) -> u64 {
+pub(crate) fn key(t: Target) -> u64 {
     t.prefix ^ (t.space as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
@@ -221,6 +221,27 @@ impl Bloom {
         self.words.len() * 8
     }
 
+    pub fn write(&self, w: &mut impl Write) -> Result<()> {
+        w.write_all(&(self.words.len() as u64).to_le_bytes())?;
+        w.write_all(&self.inserted.to_le_bytes())?;
+        write_words(w, &self.words)
+    }
+
+    pub fn read(r: &mut impl Read) -> Result<Self> {
+        let words = read_u64(r)? as usize;
+        let inserted = read_u64(r)?;
+        ensure!(
+            words > 0 && words.is_multiple_of(8),
+            "bad Bloom filter size {words}"
+        );
+        let mut b = Self {
+            words: vec![0; words],
+            inserted,
+        };
+        read_words(r, &mut b.words)?;
+        Ok(b)
+    }
+
     /// Estimated false positive rate. Blocked filters do a bit worse than the
     /// classic formula; the per-block load is Poisson, so average over it.
     pub fn false_positive_rate(&self) -> f64 {
@@ -282,6 +303,12 @@ impl History {
 
     pub fn bloom(&self) -> &Bloom {
         &self.bloom
+    }
+
+    /// Keeps the filter and the monthly flows, drops the balance table.
+    pub fn into_bloom_and_months(self) -> (Bloom, BTreeMap<String, Month>) {
+        let months = self.months();
+        (self.bloom, months)
     }
 
     pub fn hidden_scripts(&self) -> usize {
@@ -453,7 +480,7 @@ impl History {
     }
 }
 
-fn read_u64(r: &mut impl Read) -> Result<u64> {
+pub(crate) fn read_u64(r: &mut impl Read) -> Result<u64> {
     let mut b = [0u8; 8];
     r.read_exact(&mut b)?;
     Ok(u64::from_le_bytes(b))

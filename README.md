@@ -67,6 +67,36 @@ moved the most coins into and out of exposure in a block range (the blocks
 must still be on the node). `scripts/charts.py` draws the report's charts.
 
 
+## Monthly update
+
+After phase 2, turn the finished scan into a ledger once:
+
+```bash
+./target/release/qscan checkpoint ~/utxo.dat      # writes ledger.bin
+```
+
+From then on only new blocks are read, so no second full sync is needed:
+
+```bash
+scripts/update.sh
+```
+
+The script starts the node if needed, waits until it has caught up, runs
+`qscan update`, adds a row to `docs/data/updates.csv` and stops the node. It
+also lists the largest moves out of exposure since the last update. The
+ledger stays 6 blocks below the tip. Every block must follow the previous
+one, and exposed, hidden and other coins must add up to the supply after each
+block, otherwise the update stops and the ledger file is left as it was.
+
+Checked against a fresh `dumptxoutset` at block 980,245, 729 blocks after the
+checkpoint: supply, coins exposed by type, hashed coins and other scripts all
+match to the satoshi. A snapshot cannot check the split of hashed coins into
+reused and never revealed.
+
+Scripts revealed before the checkpoint are known only through the scan's
+Bloom filter, so a few brand-new addresses look reused. Their share is
+measured at the checkpoint and taken off as an estimate.
+
 ## Notes
 
 - Revealed scripts are kept in a Bloom filter. A false positive makes a fresh

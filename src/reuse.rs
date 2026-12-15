@@ -102,7 +102,7 @@ impl Scanner {
     }
 
     /// Restores progress. Returns the next height to scan.
-    fn load(&mut self, path: &Path, base: &str) -> Result<u32> {
+    pub(crate) fn load(&mut self, path: &Path, base: &str) -> Result<u32> {
         let mut r = BufReader::with_capacity(1 << 22, File::open(path)?);
         let mut b8 = [0u8; 8];
         r.read_exact(&mut b8)?;
@@ -224,18 +224,18 @@ impl Visitor for Analyzer<'_, '_> {
     }
 }
 
-struct Loaded {
-    targets: Targets,
-    header: Header,
-    tip_height: u32,
+pub(crate) struct Loaded {
+    pub targets: Targets,
+    pub header: Header,
+    pub tip_height: u32,
 }
 
-fn open_snapshot(path: &Path) -> Result<SnapshotReader<BufReader<File>>> {
+pub(crate) fn open_snapshot(path: &Path) -> Result<SnapshotReader<BufReader<File>>> {
     let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     SnapshotReader::new(BufReader::with_capacity(1 << 22, f))
 }
 
-fn load_targets(path: &Path) -> Result<Loaded> {
+pub(crate) fn load_targets(path: &Path) -> Result<Loaded> {
     let mut r = open_snapshot(path)?;
     eprintln!("Loading hashed outputs from {} ...", path.display());
     let mut targets = Targets::default();
@@ -316,7 +316,7 @@ pub(crate) fn fetch(node: &Node, height: u32) -> Result<Option<Fetched>> {
     Ok(Some(Fetched { hash, block, spent }))
 }
 
-fn is_connection_error(e: &anyhow::Error) -> bool {
+pub(crate) fn is_connection_error(e: &anyhow::Error) -> bool {
     e.chain()
         .any(|c| c.downcast_ref::<std::io::Error>().is_some())
 }

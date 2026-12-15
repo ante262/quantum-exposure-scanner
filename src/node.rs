@@ -16,6 +16,10 @@ pub struct Node {
 #[derive(Debug, Deserialize)]
 pub struct ChainInfo {
     pub blocks: u32,
+    #[serde(default)]
+    pub headers: u32,
+    #[serde(default)]
+    pub initialblockdownload: bool,
     pub pruneheight: Option<u32>,
     /// False when the node runs with `prune=1` (prunes only on request).
     pub automatic_pruning: Option<bool>,

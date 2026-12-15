@@ -4,12 +4,14 @@ mod classify;
 mod encoding;
 mod hash;
 mod history;
+mod ledger;
 mod node;
 mod report;
 mod reuse;
 mod script;
 mod snapshot;
 mod targets;
+mod update;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -51,6 +53,34 @@ enum Cmd {
         bloom_mb: usize,
         #[arg(long)]
         json: Option<PathBuf>,
+    },
+    /// Turn a finished `reuse` scan into a ledger that `update` can extend.
+    Checkpoint {
+        /// The snapshot the scan was run against.
+        snapshot: PathBuf,
+        #[arg(long, default_value = "reuse-state.bin")]
+        state: PathBuf,
+        /// Must match the value used for `reuse`.
+        #[arg(long, default_value_t = 2048)]
+        bloom_mb: usize,
+        #[arg(long, default_value = "ledger.bin")]
+        ledger: PathBuf,
+    },
+    /// Read the blocks since the last update and print current exposure.
+    Update {
+        #[arg(long, default_value = "ledger.bin")]
+        ledger: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:8332")]
+        node: String,
+        /// Stop at this height instead of 6 blocks below the tip.
+        #[arg(long)]
+        to: Option<u32>,
+        /// Write totals and all monthly flows as JSON.
+        #[arg(long)]
+        json: Option<PathBuf>,
+        /// Append one row with the totals to this CSV file.
+        #[arg(long)]
+        csv: Option<PathBuf>,
     },
     /// Show which transactions moved coins into and out of exposure over a
     /// block range (to check a month of the flow table).
@@ -101,6 +131,25 @@ fn main() -> Result<()> {
             let node = node::Node::new(node, datadir);
             reuse::run(&snapshot, &state, &node, bloom_mb, json.as_deref())
         }
+        Cmd::Checkpoint {
+            snapshot,
+            state,
+            bloom_mb,
+            ledger,
+        } => update::checkpoint(&snapshot, &state, bloom_mb, &ledger),
+        Cmd::Update {
+            ledger,
+            node,
+            to,
+            json,
+            csv,
+        } => update::run(
+            &ledger,
+            &node::Node::new(node, default_datadir()?),
+            to,
+            json.as_deref(),
+            csv.as_deref(),
+        ),
         Cmd::Audit {
             from,
             to,
