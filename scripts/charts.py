@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Draws the report's charts (SVG) and data files from `qscan reuse --json`.
+"""Draws the report's charts (SVG) and data files.
 
-Usage: scripts/charts.py reuse.json december-audit.txt docs/
+Usage: scripts/charts.py reuse.json ledger.json december-audit.txt docs/
+
+reuse.json comes from `qscan reuse --json`, ledger.json from `qscan update --json`.
 
 No dependencies beyond the standard library.
 """
@@ -62,7 +64,8 @@ class Svg:
     def text(self, x, y, s, size=12, fill=TEXT2, anchor="start", weight="400"):
         self.add(
             f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{fill}" '
-            f'text-anchor="{anchor}" font-weight="{weight}">{esc(s)}</text>'
+            f'text-anchor="{anchor}" font-weight="{weight}" '
+            f'stroke="{SURFACE}" stroke-width="4" paint-order="stroke">{esc(s)}</text>'
         )
 
     def save(self, path):
@@ -106,7 +109,7 @@ def thousands(v):
     return f"{v:+g}k" if v else "0"
 
 
-def stock_chart(months, exact_btc, out):
+def stock_chart(months, exact_btc, label, out):
     keys = list(months)
     vals = [months[k]["stock_end"] / SATS / 1e6 for k in keys]
     svg = Svg(
@@ -133,7 +136,7 @@ def stock_chart(months, exact_btc, out):
     xe, ye = x_of(len(vals) - 1), y_of(exact_btc / 1e6)
     svg.add(f'<circle cx="{xe:.1f}" cy="{ye:.1f}" r="5" fill="{BLUE}" stroke="{SURFACE}" stroke-width="2"/>')
     svg.text(xe + 10, ye - 4, f"{exact_btc / 1e6:.2f} M BTC", fill=TEXT, weight="600")
-    svg.text(xe + 10, ye + 12, "Dec 2026, exact", size=11)
+    svg.text(xe + 10, ye + 12, label, size=11)
     svg.save(out)
 
 
@@ -176,11 +179,17 @@ def bars_chart(labels, values_k, title, subtitle, caveat, out, label_at, tick_ev
 
 
 def main():
-    reuse, audit, outdir = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+    reuse, ledger, audit, outdir = map(Path, sys.argv[1:5])
     (outdir / "data").mkdir(parents=True, exist_ok=True)
     d = json.loads(reuse.read_text())
-    months = d["months"]
-    exact = d["check"]["exposed_in_snapshot_sats"] / SATS
+    led = json.loads(ledger.read_text())
+    months, cp, now = led["months"], led["checkpoint"], led["totals"]
+    exact = (now["exposed_by_type_sats"] + now["exposed_by_reuse_sats"] - led["false_positive_sats"]) / SATS
+    # The ledger switched from the replayed stock to the exact one at the
+    # checkpoint. Keep the whole monthly series on the replay's basis.
+    for m in months:
+        if m >= cp["month"]:
+            months[m]["stock_end"] += cp["replayed_exposed_sats"] - cp["exact_exposed_sats"]
 
     cols = ["new_exposed_type", "new_reused", "revealed_later", "spent_exposed_type", "spent_reused", "stock_end"]
     with open(outdir / "data" / "monthly-flows.csv", "w", newline="") as f:
@@ -192,7 +201,8 @@ def main():
         json.dumps({"snapshot": d["snapshot"], "check": d["check"]}, indent=2) + "\n"
     )
 
-    stock_chart(months, exact, outdir / "exposed-stock.svg")
+    day = f"{int(now['date'][8:])} Dec 2026" if now["date"][5:7] == "12" else now["date"]
+    stock_chart(months, exact, day, outdir / "exposed-stock.svg")
 
     years, prev = {}, 0
     for m, v in months.items():
@@ -208,9 +218,9 @@ def main():
         vals,
         "Net change in quantum-exposed bitcoin per year",
         "Million BTC: coins becoming exposed minus exposed coins spent, 2011–2026",
-        "2026 runs to 10 December. History replay: overstates inflows slightly (see report).",
+        f"2026 runs to {day}. History replay: overstates inflows slightly (see report).",
         outdir / "net-per-year.svg",
-        {"20": f"{net['2020']:+.2f} M", "25": f"{net['2025']:+.2f} M"},
+        {"20": f"{net['2020']:+.2f} M", "25": f"{net['2025']:+.2f} M", "26": f"{net['2026']:+.2f} M"},
         fmt=signed_millions,
     )
 
@@ -222,7 +232,7 @@ def main():
     bars_chart(
         [d[8:] + " Dec" if d.endswith("01") else d[8:] for d, _ in days],
         [int(v) / 1e3 for _, v in days],
-        "Net change in quantum-exposed bitcoin per day, December 2026",
+        "Net change in quantum-exposed bitcoin per day, 1–10 December 2026",
         "Thousand BTC, blocks 978,256–979,516",
         "Lower bound: only keys revealed since block 974,097 count. 10 Dec is a partial day.",
         outdir / "december-2026.svg",

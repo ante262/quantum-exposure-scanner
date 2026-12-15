@@ -3,9 +3,10 @@
 Measures how much bitcoin a quantum (Shor) attacker could steal: coins whose
 public key is visible on chain.
 
-**Results (block 979,516, December 2026): 6.81 M BTC, 33.8% of supply, is
-exposed.** The exposed stock grew every year from 2021 until a large
-migration in December 2026. See the [report](docs/REPORT.md).
+**Results (block 980,239, 15 December 2026): 6.33 M BTC, 31.5% of supply, is
+exposed.** The exposed stock grew every year from 2021, then fell by about
+0.8 M BTC in the first half of December 2026. See the
+[report](docs/REPORT.md).
 
 - **Phase 1 – `qscan utxo`**: classifies every UTXO by script type. P2PK, bare
   multisig and Taproot show the key directly.
